@@ -22,24 +22,24 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     ref
   ) => {
     const baseStyles =
-      'inline-flex items-center justify-center font-medium transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF3B30] cursor-pointer disabled:opacity-50 disabled:pointer-events-none disabled:active:scale-100 select-none';
+      'inline-flex items-center justify-center font-medium transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tt-accent)] cursor-pointer disabled:opacity-50 disabled:pointer-events-none disabled:active:scale-100 select-none';
 
     let variantStyles = '';
     if (variant === 'primary') {
       variantStyles =
-        'bg-[#FF3B30] text-white hover:bg-[#E0342A] shadow-[0_0_15px_rgba(255,59,48,0.25)] hover:shadow-[0_0_20px_rgba(255,59,48,0.4)] border border-transparent';
+        'bg-[var(--tt-accent)] text-white hover:bg-[var(--tt-accent-hover)] shadow-[0_0_15px_rgba(255,59,48,0.25)] hover:shadow-[0_0_20px_rgba(255,59,48,0.4)] border border-transparent';
     } else if (variant === 'secondary') {
       variantStyles =
-        'bg-[#252A31] text-[#D9DEE5] border border-[#2F353D] hover:bg-[#2C323B] hover:border-[#3E4550] hover:text-white';
+        'bg-[var(--tt-surface)] text-[var(--tt-text)] border border-[var(--tt-border)] hover:bg-[var(--tt-surface-hover)] hover:border-[var(--tt-border-hover)] hover:text-[var(--tt-text-strong)]';
     } else if (variant === 'danger') {
       variantStyles =
-        'bg-transparent text-[#FF3B30] border border-[#FF3B30] hover:bg-[#FF3B30]/15';
+        'bg-transparent text-[var(--tt-accent)] border border-[var(--tt-accent)] hover:bg-[#FF3B30]/15';
     } else if (variant === 'icon') {
       variantStyles =
-        'w-10 h-10 min-w-10 min-h-10 rounded-full border border-[#2F353D] bg-[#252A31] text-[#D9DEE5] hover:border-[#FF3B30] hover:text-[#FF3B30] group';
+        'w-10 h-10 min-w-10 min-h-10 rounded-full border border-[var(--tt-border)] bg-[var(--tt-surface)] text-[var(--tt-text)] hover:border-[var(--tt-accent)] hover:text-[var(--tt-accent)] group';
     } else if (variant === 'pill') {
       variantStyles =
-        'bg-[#252A31] text-[#9AA3AE] border border-[#2F353D] hover:text-[#D9DEE5] rounded-full';
+        'bg-[var(--tt-surface)] text-[var(--tt-text-muted)] border border-[var(--tt-border)] hover:text-[var(--tt-text)] rounded-full';
     }
 
     let sizeStyles = '';

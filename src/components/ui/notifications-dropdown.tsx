@@ -6,6 +6,7 @@ import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/context/auth-context';
 import { supabase } from '@/lib/supabase';
 import { getTodayIST, formatISTDisplayDate } from '@/lib/date';
+import { getCachedValue, setCachedValue } from '@/lib/client-cache';
 
 export interface NotificationItem {
   id: string;
@@ -37,9 +38,15 @@ export function NotificationBellDropdown() {
   const { user, profile } = useAuth();
   const isAdmin = profile?.role === 'admin';
 
+  const [initialCache] = useState(() => {
+    if (!user?.id) return null;
+    return getCachedValue<NotificationItem[]>(
+      `${user.id}:notifications:${isAdmin ? 'admin' : 'tm'}`
+    );
+  });
   const [isOpen, setIsOpen] = useState(false);
-  const [items, setItems] = useState<NotificationItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [items, setItems] = useState<NotificationItem[]>(() => initialCache ?? []);
+  const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -56,6 +63,7 @@ export function NotificationBellDropdown() {
 
     const currentUserId = user.id;
     let active = true;
+    const cacheKey = `${currentUserId}:notifications:${isAdmin ? 'admin' : 'tm'}`;
 
     async function loadNotifications() {
       try {
@@ -93,6 +101,7 @@ export function NotificationBellDropdown() {
             };
           });
 
+          setCachedValue(cacheKey, newItems);
           setItems(newItems);
           setError(null);
         } else {
@@ -166,6 +175,7 @@ export function NotificationBellDropdown() {
               });
             });
 
+          setCachedValue(cacheKey, newItems);
           setItems(newItems);
           setError(null);
         }
@@ -320,7 +330,7 @@ export function NotificationBellDropdown() {
         aria-label={`Notifications${badgeCount > 0 ? `, ${badgeCount} items` : ''}`}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
-        className="relative w-8 h-8 rounded-full bg-[#252A31] border border-[#2F353D] flex items-center justify-center text-[#9AA3AE] hover:text-[#D9DEE5] hover:border-[#3E4550] transition-colors cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-[#FF3B30]"
+        className="relative w-8 h-8 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border)] flex items-center justify-center text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] hover:border-[var(--tt-border-hover)] transition-colors cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-[var(--tt-accent)]"
       >
         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path
@@ -333,7 +343,7 @@ export function NotificationBellDropdown() {
 
         {/* Real red badge capped at 9+, hidden when 0 */}
         {badgeCount > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#FF3B30] text-white text-[9px] font-bold flex items-center justify-center shadow-[0_0_8px_#FF3B30] pointer-events-none">
+          <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[var(--tt-accent)] text-white text-[9px] font-bold flex items-center justify-center shadow-[0_0_8px_var(--tt-accent)] pointer-events-none">
             {displayBadge}
           </span>
         )}
@@ -347,14 +357,14 @@ export function NotificationBellDropdown() {
           aria-label="Notifications"
           aria-modal="true"
           tabIndex={-1}
-          className="fixed inset-x-3 top-20 sm:top-full sm:mt-2.5 sm:inset-x-auto sm:right-0 sm:w-[320px] bg-[#1C1F24] border border-[#2F353D] border-t-2 border-t-[#FF3B30] rounded-2xl shadow-2xl p-3.5 sm:p-4 z-50 animate-in fade-in zoom-in-95 duration-150 focus:outline-hidden"
+          className="fixed inset-x-3 top-20 sm:top-full sm:mt-2.5 sm:inset-x-auto sm:right-0 sm:w-[320px] bg-[var(--tt-card)] border border-[var(--tt-border)] border-t-2 border-t-[var(--tt-accent)] rounded-2xl shadow-[var(--tt-shadow-modal)] p-3.5 sm:p-4 z-50 animate-in fade-in zoom-in-95 duration-150 focus:outline-hidden"
         >
           {/* Header */}
-          <div className="flex items-center justify-between pb-3 mb-2.5 border-b border-[#2F353D]">
+          <div className="flex items-center justify-between pb-3 mb-2.5 border-b border-[var(--tt-border-subtle)]">
             <div className="flex items-center gap-2">
-              <h3 className="font-serif text-lg font-light text-[#D9DEE5]">Notifications</h3>
+              <h3 className="font-serif text-lg font-light text-[var(--tt-text)]">Notifications</h3>
               {badgeCount > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-[#FF3B30]/15 text-[#FF3B30] border border-[#FF3B30]/30 text-[10px] font-bold">
+                <span className="px-2 py-0.5 rounded-full bg-[#FF3B30]/15 text-[var(--tt-accent)] border border-[#FF3B30]/30 text-[10px] font-bold">
                   {displayBadge}
                 </span>
               )}
@@ -362,7 +372,7 @@ export function NotificationBellDropdown() {
             <button
               type="button"
               onClick={() => setIsOpen(false)}
-              className="w-6 h-6 rounded-md text-[#9AA3AE] hover:text-[#D9DEE5] hover:bg-[#252A31] flex items-center justify-center transition-colors cursor-pointer"
+              className="w-6 h-6 rounded-md text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] hover:bg-[var(--tt-surface)] flex items-center justify-center transition-colors cursor-pointer"
               aria-label="Close notifications"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -376,21 +386,21 @@ export function NotificationBellDropdown() {
             {loading ? (
               /* Skeleton state while loading */
               <div className="space-y-2.5 py-1">
-                <div className="h-12 w-full rounded-xl bg-[#252A31] animate-pulse" />
-                <div className="h-12 w-full rounded-xl bg-[#252A31] animate-pulse" />
-                <div className="h-12 w-full rounded-xl bg-[#252A31] animate-pulse" />
+                <div className="h-12 w-full rounded-xl bg-[var(--tt-surface)] animate-pulse" />
+                <div className="h-12 w-full rounded-xl bg-[var(--tt-surface)] animate-pulse" />
+                <div className="h-12 w-full rounded-xl bg-[var(--tt-surface)] animate-pulse" />
               </div>
             ) : error ? (
               /* Error state with Retry button */
               <div className="py-6 px-3 text-center space-y-3">
-                <p className="text-xs text-[#FF3B30] leading-relaxed">{error}</p>
+                <p className="text-xs text-[var(--tt-accent)] leading-relaxed">{error}</p>
                 <button
                   type="button"
                   onClick={() => {
                     setLoading(true);
                     setRefreshKey((k) => k + 1);
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-[#252A31] hover:bg-[#2F353D] text-[#D9DEE5] text-xs font-medium border border-[#2F353D] transition-colors cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-[var(--tt-surface)] hover:bg-[var(--tt-surface-hover)] text-[var(--tt-text)] text-xs font-medium border border-[var(--tt-border)] transition-colors cursor-pointer"
                 >
                   Retry
                 </button>
@@ -398,13 +408,13 @@ export function NotificationBellDropdown() {
             ) : items.length === 0 ? (
               /* Empty state: You're all caught up with check icon */
               <div className="py-7 px-3 text-center space-y-2">
-                <div className="w-9 h-9 rounded-full bg-[#34C759]/15 border border-[#34C759]/30 text-[#34C759] flex items-center justify-center mx-auto mb-1.5">
+                <div className="w-9 h-9 rounded-full bg-[#34C759]/15 border border-[#34C759]/30 text-[var(--tt-green)] flex items-center justify-center mx-auto mb-1.5">
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 13l4 4L19 7" />
                   </svg>
                 </div>
-                <p className="text-sm font-medium text-[#D9DEE5]">You&apos;re all caught up</p>
-                <p className="text-[11px] text-[#9AA3AE]">No new notifications right now.</p>
+                <p className="text-sm font-medium text-[var(--tt-text)]">You&apos;re all caught up</p>
+                <p className="text-[11px] text-[var(--tt-text-muted)]">No new notifications right now.</p>
               </div>
             ) : (
               /* Notification Items List */
@@ -414,28 +424,28 @@ export function NotificationBellDropdown() {
                     <button
                       type="button"
                       onClick={() => handleRowClick(item)}
-                      className="w-full text-left p-2.5 rounded-xl bg-[#252A31]/50 hover:bg-[#252A31] border border-[#2F353D]/60 hover:border-[#3E4550] transition-all flex items-start justify-between gap-2.5 group cursor-pointer focus:outline-hidden focus:ring-1 focus:ring-[#FF3B30]"
+                      className="w-full text-left p-2.5 rounded-xl bg-[var(--tt-surface)]/70 hover:bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] hover:border-[var(--tt-border-hover)] transition-all flex items-start justify-between gap-2.5 group cursor-pointer focus:outline-hidden focus:ring-1 focus:ring-[var(--tt-accent)]"
                     >
                       <div className="space-y-1 min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-semibold text-[#D9DEE5] truncate group-hover:text-white">
+                          <span className="text-xs font-semibold text-[var(--tt-text)] truncate group-hover:text-[var(--tt-text-strong)]">
                             {item.title}
                           </span>
                           {/* Signal red dot if any task was not done */}
                           {item.hasRedDot && (
                             <span
                               title="Reason given"
-                              className="w-1.5 h-1.5 rounded-full bg-[#FF3B30] shadow-[0_0_6px_#FF3B30] shrink-0"
+                              className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)] shrink-0"
                             />
                           )}
                           {item.type === 'approved' && (
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#34C759] shadow-[0_0_6px_#34C759] shrink-0" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-green)] shadow-[0_0_6px_var(--tt-green)] shrink-0" />
                           )}
                         </div>
-                        <p className="text-[11px] text-[#9AA3AE] truncate">{item.subtitle}</p>
+                        <p className="text-[11px] text-[var(--tt-text-muted)] truncate">{item.subtitle}</p>
                       </div>
 
-                      <span className="text-[10px] text-[#9AA3AE] shrink-0 whitespace-nowrap pt-0.5 font-mono">
+                      <span className="text-[10px] text-[var(--tt-text-muted)] shrink-0 whitespace-nowrap pt-0.5 font-mono">
                         {item.dateStr}
                       </span>
                     </button>
@@ -447,11 +457,11 @@ export function NotificationBellDropdown() {
 
           {/* Footer for Admin: Review all link */}
           {isAdmin && (
-            <div className="pt-3 mt-2 border-t border-[#2F353D] text-center">
+            <div className="pt-3 mt-2 border-t border-[var(--tt-border-subtle)] text-center">
               <Link
                 href="/admin"
                 onClick={() => setIsOpen(false)}
-                className="text-xs font-medium text-[#FF3B30] hover:text-[#FF5A4F] transition-colors inline-flex items-center gap-1 cursor-pointer"
+                className="text-xs font-medium text-[var(--tt-accent)] hover:text-[var(--tt-accent-text)] transition-colors inline-flex items-center gap-1 cursor-pointer"
               >
                 <span>Review all</span>
                 <span>→</span>

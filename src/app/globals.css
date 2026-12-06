@@ -1,42 +1,316 @@
 @import "tailwindcss";
 
 :root {
-  --background: #14171B;
-  --foreground: #D9DEE5;
-  --card-bg: #1C1F24;
-  --border-color: #2F353D;
+  /* Base color-scheme MUST remain light dark so CSS adapts automatically even without JS */
+  color-scheme: light dark;
+
+  /* Raw light & dark palette tokens */
+  --tt-bg-light: #F4F5F7;
+  --tt-bg-dark: #14171B;
+
+  --tt-bg-intro-light: #F7F8FA;
+  --tt-bg-intro-dark: #0F1215;
+
+  --tt-bg-glow-light: rgba(217, 43, 33, 0.05);
+  --tt-bg-glow-dark: rgba(55, 62, 72, 0.3);
+
+  --tt-card-light: #FFFFFF;
+  --tt-card-dark: #1C1F24;
+
+  --tt-card-auth-light: rgba(255, 255, 255, 0.94);
+  --tt-card-auth-dark: rgba(23, 26, 31, 0.92);
+
+  --tt-surface-light: #EBEEF3;
+  --tt-surface-dark: #252A31;
+
+  --tt-surface-hover-light: #E1E5EC;
+  --tt-surface-hover-dark: #2C323B;
+
+  /* 3:1+ UI control border in light mode, crisp charcoal border in dark mode */
+  --tt-border-light: #949CA8;
+  --tt-border-dark: #2F353D;
+
+  --tt-border-subtle-light: #DCE1E8;
+  --tt-border-subtle-dark: #2F353D;
+
+  --tt-border-hover-light: #697280;
+  --tt-border-hover-dark: #3E4550;
+
+  --tt-border-auth-light: #949CA8;
+  --tt-border-auth-dark: #2A3038;
+
+  --tt-text-light: #14171B;
+  --tt-text-dark: #D9DEE5;
+
+  --tt-text-strong-light: #0F1215;
+  --tt-text-strong-dark: #E6EAF0;
+
+  --tt-text-muted-light: #4F5865;
+  --tt-text-muted-dark: #9AA3AE;
+
+  --tt-text-inverse-light: #FFFFFF;
+  --tt-text-inverse-dark: #0F1215;
+
+  --tt-hex-stroke-light: #DFE4EC;
+  --tt-hex-stroke-dark: #1A1F25;
+
+  /* Semantic accents tuned for >= 4.5:1 contrast in each mode */
+  --tt-accent-light: #D92B21;
+  --tt-accent-dark: #FF3B30;
+
+  --tt-accent-hover-light: #BE231A;
+  --tt-accent-hover-dark: #E0342A;
+
+  --tt-accent-text-light: #C62219;
+  --tt-accent-text-dark: #FF5A4F;
+
+  --tt-green-light: #188038;
+  --tt-green-dark: #34C759;
+
+  --tt-green-bright-light: #16A34A;
+  --tt-green-bright-dark: #34D399;
+
+  --tt-amber-light: #B45309;
+  --tt-amber-dark: #FFB020;
+
+  --tt-pill-active-bg-light: #14171B;
+  --tt-pill-active-bg-dark: #2F353D;
+
+  --tt-pill-active-text-light: #FFFFFF;
+  --tt-pill-active-text-dark: #FFFFFF;
+
+  --tt-cta-bg-light: #14171B;
+  --tt-cta-bg-dark: #E6EAF0;
+
+  --tt-cta-hover-light: #252A31;
+  --tt-cta-hover-dark: #FFFFFF;
+
+  --tt-cta-text-light: #FFFFFF;
+  --tt-cta-text-dark: #0F1215;
+
+  --tt-overlay-light: rgba(15, 18, 21, 0.45);
+  --tt-overlay-dark: rgba(14, 16, 19, 0.75);
+
+  --tt-nav-frost-light: rgba(255, 255, 255, 0.92);
+  --tt-nav-frost-dark: rgba(28, 31, 36, 0.95);
+
+  --tt-shadow-card-light: 0 8px 24px -8px rgba(15, 18, 21, 0.08);
+  --tt-shadow-card-dark: 0 10px 30px -10px rgba(0, 0, 0, 0.5);
+
+  --tt-shadow-card-hover-light: 0 12px 30px -8px rgba(15, 18, 21, 0.14);
+  --tt-shadow-card-hover-dark: 0 10px 35px -8px rgba(0, 0, 0, 0.7);
+
+  --tt-shadow-modal-light: 0 25px 60px rgba(15, 18, 21, 0.2);
+  --tt-shadow-modal-dark: 0 25px 60px rgba(0, 0, 0, 0.85);
+
+  --tt-scrollbar-track-light: #E4E7ED;
+  --tt-scrollbar-track-dark: #14171B;
+
+  --tt-scrollbar-thumb-light: #6B7280;
+  --tt-scrollbar-thumb-dark: #3E4550;
+
+  /* Default (Light) fallback values for browsers without light-dark() */
+  --tt-bg: var(--tt-bg-light);
+  --tt-bg-intro: var(--tt-bg-intro-light);
+  --tt-bg-glow: var(--tt-bg-glow-light);
+  --tt-card: var(--tt-card-light);
+  --tt-card-auth: var(--tt-card-auth-light);
+  --tt-surface: var(--tt-surface-light);
+  --tt-surface-hover: var(--tt-surface-hover-light);
+  --tt-border: var(--tt-border-light);
+  --tt-border-subtle: var(--tt-border-subtle-light);
+  --tt-border-hover: var(--tt-border-hover-light);
+  --tt-border-auth: var(--tt-border-auth-light);
+  --tt-text: var(--tt-text-light);
+  --tt-text-strong: var(--tt-text-strong-light);
+  --tt-text-muted: var(--tt-text-muted-light);
+  --tt-text-inverse: var(--tt-text-inverse-light);
+  --tt-hex-stroke: var(--tt-hex-stroke-light);
+  --tt-accent: var(--tt-accent-light);
+  --tt-accent-hover: var(--tt-accent-hover-light);
+  --tt-accent-text: var(--tt-accent-text-light);
+  --tt-green: var(--tt-green-light);
+  --tt-green-bright: var(--tt-green-bright-light);
+  --tt-amber: var(--tt-amber-light);
+  --tt-pill-active-bg: var(--tt-pill-active-bg-light);
+  --tt-pill-active-text: var(--tt-pill-active-text-light);
+  --tt-cta-bg: var(--tt-cta-bg-light);
+  --tt-cta-hover: var(--tt-cta-hover-light);
+  --tt-cta-text: var(--tt-cta-text-light);
+  --tt-overlay: var(--tt-overlay-light);
+  --tt-nav-frost: var(--tt-nav-frost-light);
+  --tt-shadow-card: var(--tt-shadow-card-light);
+  --tt-shadow-card-hover: var(--tt-shadow-card-hover-light);
+  --tt-shadow-modal: var(--tt-shadow-modal-light);
+  --tt-scrollbar-track: var(--tt-scrollbar-track-light);
+  --tt-scrollbar-thumb: var(--tt-scrollbar-thumb-light);
+
+  /* Fallback for browsers without light-dark() */
+  @media (prefers-color-scheme: dark) {
+    --tt-bg: var(--tt-bg-dark);
+    --tt-bg-intro: var(--tt-bg-intro-dark);
+    --tt-bg-glow: var(--tt-bg-glow-dark);
+    --tt-card: var(--tt-card-dark);
+    --tt-card-auth: var(--tt-card-auth-dark);
+    --tt-surface: var(--tt-surface-dark);
+    --tt-surface-hover: var(--tt-surface-hover-dark);
+    --tt-border: var(--tt-border-dark);
+    --tt-border-subtle: var(--tt-border-subtle-dark);
+    --tt-border-hover: var(--tt-border-hover-dark);
+    --tt-border-auth: var(--tt-border-auth-dark);
+    --tt-text: var(--tt-text-dark);
+    --tt-text-strong: var(--tt-text-strong-dark);
+    --tt-text-muted: var(--tt-text-muted-dark);
+    --tt-text-inverse: var(--tt-text-inverse-dark);
+    --tt-hex-stroke: var(--tt-hex-stroke-dark);
+    --tt-accent: var(--tt-accent-dark);
+    --tt-accent-hover: var(--tt-accent-hover-dark);
+    --tt-accent-text: var(--tt-accent-text-dark);
+    --tt-green: var(--tt-green-dark);
+    --tt-green-bright: var(--tt-green-bright-dark);
+    --tt-amber: var(--tt-amber-dark);
+    --tt-pill-active-bg: var(--tt-pill-active-bg-dark);
+    --tt-pill-active-text: var(--tt-pill-active-text-dark);
+    --tt-cta-bg: var(--tt-cta-bg-dark);
+    --tt-cta-hover: var(--tt-cta-hover-dark);
+    --tt-cta-text: var(--tt-cta-text-dark);
+    --tt-overlay: var(--tt-overlay-dark);
+    --tt-nav-frost: var(--tt-nav-frost-dark);
+    --tt-shadow-card: var(--tt-shadow-card-dark);
+    --tt-shadow-card-hover: var(--tt-shadow-card-hover-dark);
+    --tt-shadow-modal: var(--tt-shadow-modal-dark);
+    --tt-scrollbar-track: var(--tt-scrollbar-track-dark);
+    --tt-scrollbar-thumb: var(--tt-scrollbar-thumb-dark);
+  }
+
+  /* Map <meta name="color-scheme"> override back to CSS color-scheme */
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Modern dynamic light-dark() resolution synced with color-scheme */
+  @supports (color: light-dark(white, black)) {
+    --tt-bg: light-dark(var(--tt-bg-light), var(--tt-bg-dark));
+    --tt-bg-intro: light-dark(var(--tt-bg-intro-light), var(--tt-bg-intro-dark));
+    --tt-bg-glow: light-dark(var(--tt-bg-glow-light), var(--tt-bg-glow-dark));
+    --tt-card: light-dark(var(--tt-card-light), var(--tt-card-dark));
+    --tt-card-auth: light-dark(var(--tt-card-auth-light), var(--tt-card-auth-dark));
+    --tt-surface: light-dark(var(--tt-surface-light), var(--tt-surface-dark));
+    --tt-surface-hover: light-dark(var(--tt-surface-hover-light), var(--tt-surface-hover-dark));
+    --tt-border: light-dark(var(--tt-border-light), var(--tt-border-dark));
+    --tt-border-subtle: light-dark(var(--tt-border-subtle-light), var(--tt-border-subtle-dark));
+    --tt-border-hover: light-dark(var(--tt-border-hover-light), var(--tt-border-hover-dark));
+    --tt-border-auth: light-dark(var(--tt-border-auth-light), var(--tt-border-auth-dark));
+    --tt-text: light-dark(var(--tt-text-light), var(--tt-text-dark));
+    --tt-text-strong: light-dark(var(--tt-text-strong-light), var(--tt-text-strong-dark));
+    --tt-text-muted: light-dark(var(--tt-text-muted-light), var(--tt-text-muted-dark));
+    --tt-text-inverse: light-dark(var(--tt-text-inverse-light), var(--tt-text-inverse-dark));
+    --tt-hex-stroke: light-dark(var(--tt-hex-stroke-light), var(--tt-hex-stroke-dark));
+    --tt-accent: light-dark(var(--tt-accent-light), var(--tt-accent-dark));
+    --tt-accent-hover: light-dark(var(--tt-accent-hover-light), var(--tt-accent-hover-dark));
+    --tt-accent-text: light-dark(var(--tt-accent-text-light), var(--tt-accent-text-dark));
+    --tt-green: light-dark(var(--tt-green-light), var(--tt-green-dark));
+    --tt-green-bright: light-dark(var(--tt-green-bright-light), var(--tt-green-bright-dark));
+    --tt-amber: light-dark(var(--tt-amber-light), var(--tt-amber-dark));
+    --tt-pill-active-bg: light-dark(var(--tt-pill-active-bg-light), var(--tt-pill-active-bg-dark));
+    --tt-pill-active-text: light-dark(var(--tt-pill-active-text-light), var(--tt-pill-active-text-dark));
+    --tt-cta-bg: light-dark(var(--tt-cta-bg-light), var(--tt-cta-bg-dark));
+    --tt-cta-hover: light-dark(var(--tt-cta-hover-light), var(--tt-cta-hover-dark));
+    --tt-cta-text: light-dark(var(--tt-cta-text-light), var(--tt-cta-text-dark));
+    --tt-overlay: light-dark(var(--tt-overlay-light), var(--tt-overlay-dark));
+    --tt-nav-frost: light-dark(var(--tt-nav-frost-light), var(--tt-nav-frost-dark));
+    --tt-shadow-card: light-dark(var(--tt-shadow-card-light), var(--tt-shadow-card-dark));
+    --tt-shadow-card-hover: light-dark(var(--tt-shadow-card-hover-light), var(--tt-shadow-card-hover-dark));
+    --tt-shadow-modal: light-dark(var(--tt-shadow-modal-light), var(--tt-shadow-modal-dark));
+    --tt-scrollbar-track: light-dark(var(--tt-scrollbar-track-light), var(--tt-scrollbar-track-dark));
+    --tt-scrollbar-thumb: light-dark(var(--tt-scrollbar-thumb-light), var(--tt-scrollbar-thumb-dark));
+  }
+
+  /* Legacy aliases & browser UI theming */
+  --background: var(--tt-bg);
+  --foreground: var(--tt-text);
+  --card-bg: var(--tt-card);
+  --border-color: var(--tt-border);
   --font-serif: var(--font-cormorant), Georgia, serif;
   --font-sans: var(--font-inter), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+  accent-color: var(--tt-accent);
+  scrollbar-color: var(--tt-scrollbar-thumb) var(--tt-scrollbar-track);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-background: var(--tt-bg);
+  --color-foreground: var(--tt-text);
   --font-serif: var(--font-cormorant), Georgia, serif;
   --font-sans: var(--font-inter), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
 body {
-  background-color: #14171B;
-  color: #D9DEE5;
+  background-color: var(--tt-bg);
+  color: var(--tt-text);
   font-family: var(--font-sans);
   overflow-x: hidden;
 }
 
-/* Custom dark scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+/* Legacy scrollbar fallback only when scrollbar-color is unsupported */
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--tt-scrollbar-track);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--tt-scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--tt-border-hover);
+  }
 }
-::-webkit-scrollbar-track {
-  background: #14171B;
+
+/* CSS-driven branching for toggle icon/label without JS hydration mismatch */
+.if-dark {
+  display: none !important;
 }
-::-webkit-scrollbar-thumb {
-  background: #2F353D;
-  border-radius: 9999px;
+
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .if-dark {
+    display: inline-flex !important;
+  }
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .if-light {
+    display: none !important;
+  }
 }
-::-webkit-scrollbar-thumb:hover {
-  background: #4A5058;
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .if-dark {
+  display: inline-flex !important;
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .if-light {
+  display: none !important;
+}
+
+/* Forced Colors (High Contrast) support */
+@media (forced-colors: active) {
+  :root {
+    --tt-bg: Canvas;
+    --tt-bg-intro: Canvas;
+    --tt-card: Canvas;
+    --tt-card-auth: Canvas;
+    --tt-surface: ButtonFace;
+    --tt-border: CanvasText;
+    --tt-border-subtle: CanvasText;
+    --tt-border-hover: Highlight;
+    --tt-border-auth: CanvasText;
+    --tt-text: CanvasText;
+    --tt-text-strong: CanvasText;
+    --tt-text-muted: GrayText;
+  }
 }
 
 /* Animations */
@@ -212,7 +486,7 @@ body {
 @keyframes introCheckFill {
   0% {
     background-color: transparent;
-    border-color: #2A3038;
+    border-color: var(--tt-border-auth);
     color: transparent;
     transform: scale(0.8);
   }
@@ -220,9 +494,9 @@ body {
     transform: scale(1.15);
   }
   100% {
-    background-color: #34D399;
-    border-color: #34D399;
-    color: #0F1215;
+    background-color: var(--tt-green-bright);
+    border-color: var(--tt-green-bright);
+    color: var(--tt-text-inverse);
     transform: scale(1);
   }
 }
@@ -255,36 +529,36 @@ body {
 
 @keyframes introCellGreenFill {
   0% {
-    background-color: #252A31;
+    background-color: var(--tt-surface);
     transform: scale(0.7);
   }
   60% {
     transform: scale(1.2);
   }
   100% {
-    background-color: #34D399;
+    background-color: var(--tt-green-bright);
     transform: scale(1);
   }
 }
 
 @keyframes introTodayRedPulse {
   0% {
-    background-color: #252A31;
+    background-color: var(--tt-surface);
     transform: scale(0.7);
     box-shadow: none;
   }
   40% {
-    background-color: #FF3B30;
+    background-color: var(--tt-accent);
     transform: scale(1.35);
-    box-shadow: 0 0 16px #FF3B30;
+    box-shadow: 0 0 16px var(--tt-accent);
   }
   70% {
-    background-color: #FF3B30;
+    background-color: var(--tt-accent);
     transform: scale(1.0);
-    box-shadow: 0 0 6px #FF3B30;
+    box-shadow: 0 0 6px var(--tt-accent);
   }
   100% {
-    background-color: #FF3B30;
+    background-color: var(--tt-accent);
     transform: scale(1.0);
     box-shadow: 0 0 8px rgba(255, 59, 48, 0.7);
   }
@@ -391,19 +665,19 @@ body {
 }
 
 .scene-settled .intro-check {
-  background-color: #34D399 !important;
-  border-color: #34D399 !important;
-  color: #0F1215 !important;
+  background-color: var(--tt-green-bright) !important;
+  border-color: var(--tt-green-bright) !important;
+  color: var(--tt-text-inverse) !important;
   animation: none !important;
 }
 
 .scene-settled .intro-streak-cell {
-  background-color: #34D399 !important;
+  background-color: var(--tt-green-bright) !important;
   animation: none !important;
 }
 
 .scene-settled .intro-today-cell {
-  background-color: #FF3B30 !important;
+  background-color: var(--tt-accent) !important;
   box-shadow: 0 0 8px rgba(255, 59, 48, 0.7) !important;
   animation: introRedPulseAmbient 2s ease-in-out infinite !important;
 }
@@ -478,14 +752,14 @@ body {
     pointer-events: auto !important;
   }
   .intro-check {
-    background-color: #34D399 !important;
-    border-color: #34D399 !important;
-    color: #0F1215 !important;
+    background-color: var(--tt-green-bright) !important;
+    border-color: var(--tt-green-bright) !important;
+    color: var(--tt-text-inverse) !important;
   }
   .intro-streak-cell {
-    background-color: #34D399 !important;
+    background-color: var(--tt-green-bright) !important;
   }
   .intro-today-cell {
-    background-color: #FF3B30 !important;
+    background-color: var(--tt-accent) !important;
   }
 }

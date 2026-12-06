@@ -1,0 +1,425 @@
+import { NextResponse } from 'next/server';
+import { getSupabaseAdmin, verifyAuthenticatedUser } from '@/lib/supabase-admin';
+import { isSafeProofPath } from '@/lib/photos';
+import {
+  deleteTaskMetadata,
+  getSignedUrlsCached,
+  readTaskMetadataMap,
+  writeTaskMetadata,
+} from '@/lib/task-meta-server';
+import { consumeRateLimit } from '@/lib/security';
+import { getTodayIST } from '@/lib/date';
+import {
+  computeTaskProgress,
+  summarizeTaskProgress,
+} from '@/lib/task-progress';
+import type { Profile, Submission } from '@/lib/supabase';
+
+const PROOFS_BUCKET = 'proofs';
+
+function isValidIsoDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+/**
+ * Generates count inclusive YYYY-MM-DD strings starting from startDate.
+ */
+function buildDailyDates(startDate: string, count: number): string[] {
+  const [yStr, mStr, dStr] = startDate.split('-');
+  const base = new Date(Date.UTC(parseInt(yStr, 10), parseInt(mStr, 10) - 1, parseInt(dStr, 10)));
+  const safeCount = Math.min(Math.max(1, Math.floor(count)), 3650);
+  const dates: string[] = [];
+
+  for (let i = 0; i < safeCount; i++) {
+    const cur = new Date(base.getTime() + i * 86400000);
+    dates.push(cur.toISOString().slice(0, 10));
+  }
+  return dates;
+}
+
+/**
+ * Fetches tasks (filtered by date, range, or IDs) enriched with assignment photos and assigner metadata.
+ */
+export async function GET(request: Request) {
+  try {
+    const { user, errorResponse } = await verifyAuthenticatedUser(request);
+    if (errorResponse) return errorResponse;
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const url = new URL(request.url);
+    const startDate = url.searchParams.get('startDate');
+    const endDate = url.searchParams.get('endDate');
+    const exactDate = url.searchParams.get('date');
+    const idsParam = url.searchParams.get('ids');
+    const includeProgress = url.searchParams.get('includeProgress') === '1';
+
+    const supabaseAdmin = getSupabaseAdmin();
+    let query = supabaseAdmin
+      .from('tasks')
+      .select('id, date, title, assigned_to')
+      .order('date', { ascending: true });
+
+    if (exactDate && isValidIsoDate(exactDate)) {
+      query = query.eq('date', exactDate);
+    } else if (startDate && endDate && isValidIsoDate(startDate) && isValidIsoDate(endDate)) {
+      query = query.gte('date', startDate).lte('date', endDate);
+    } else if (idsParam) {
+      const ids = idsParam
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean)
+        .slice(0, 200);
+      if (ids.length > 0) {
+        query = query.in('id', ids);
+      }
+    }
+
+    const { data: rows, error } = await query;
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+
+    const tasks = rows || [];
+    const taskIds = tasks.map((t) => String(t.id));
+
+    if (!includeProgress || tasks.length === 0) {
+      const metaMap = await readTaskMetadataMap(supabaseAdmin, taskIds);
+
+      const photoPaths = Array.from(
+        new Set(
+          Object.values(metaMap)
+            .map((m) => m.photoPath)
+            .filter((p): p is string => typeof p === 'string' && isSafeProofPath(p))
+        )
+      );
+
+      const signedUrls = await getSignedUrlsCached(supabaseAdmin, photoPaths);
+
+      const enriched = tasks.map((task) => {
+        const meta = metaMap[String(task.id)];
+        const photoPath = meta?.photoPath ?? null;
+        return {
+          ...task,
+          photo_path: photoPath,
+          photo_url: photoPath ? signedUrls[photoPath] ?? null : null,
+          assigned_by: meta?.assignedBy ?? null,
+          assigned_by_name: meta?.assignedByName ?? null,
+        };
+      });
+
+      if (includeProgress) {
+        return NextResponse.json({
+          tasks: [],
+          summary: summarizeTaskProgress([]),
+        });
+      }
+
+      return NextResponse.json({ tasks: enriched });
+    }
+
+    // Progress mode: fetch task metadata, profiles, and matching-date submissions in parallel
+    const dates = tasks.map((t) => t.date).sort();
+    const minDate = dates[0];
+    const maxDate = dates[dates.length - 1];
+
+    const [metaMap, profilesRes, subsRes] = await Promise.all([
+      readTaskMetadataMap(supabaseAdmin, taskIds),
+      supabaseAdmin
+        .from('profiles')
+        .select('id, name, role, email')
+        .order('name', { ascending: true }),
+      supabaseAdmin
+        .from('submissions')
+        .select('id, user_id, date, photo_path, status, task_status')
+        .gte('date', minDate)
+        .lte('date', maxDate),
+    ]);
+
+    const members = (profilesRes.data || []) as Profile[];
+    const membersById: Record<string, Profile> = {};
+    for (const m of members) membersById[m.id] = m;
+    const teammates = members.filter((m) => m.role === 'teammate');
+
+    const submissions = (subsRes.data || []) as Submission[];
+    const submissionsMap: Record<string, Submission> = {};
+    for (const s of submissions) {
+      submissionsMap[`${s.user_id}_${s.date}`] = s;
+    }
+
+    const allPhotoPaths = new Set<string>();
+    for (const meta of Object.values(metaMap)) {
+      if (meta.photoPath && isSafeProofPath(meta.photoPath)) {
+        allPhotoPaths.add(meta.photoPath);
+      }
+    }
+    for (const s of submissions) {
+      if (s.photo_path && isSafeProofPath(s.photo_path)) {
+        allPhotoPaths.add(s.photo_path);
+      }
+      if (Array.isArray(s.task_status)) {
+        for (const item of s.task_status) {
+          if (item.photo_path && isSafeProofPath(item.photo_path)) {
+            allPhotoPaths.add(item.photo_path);
+          }
+        }
+      }
+    }
+
+    const signedUrls = await getSignedUrlsCached(
+      supabaseAdmin,
+      Array.from(allPhotoPaths)
+    );
+
+    const todayDate = getTodayIST();
+    const enrichedWithProgress = tasks.map((task) => {
+      const meta = metaMap[String(task.id)];
+      const photoPath = meta?.photoPath ?? null;
+      const baseTask = {
+        ...task,
+        photo_path: photoPath,
+        photo_url: photoPath ? signedUrls[photoPath] ?? null : null,
+        assigned_by: meta?.assignedBy ?? null,
+        assigned_by_name: meta?.assignedByName ?? null,
+      };
+      return computeTaskProgress({
+        task: baseTask,
+        todayDate,
+        membersById,
+        teammates,
+        submissionsMap,
+        signedUrls,
+      });
+    });
+
+    return NextResponse.json({
+      tasks: enrichedWithProgress,
+      summary: summarizeTaskProgress(enrichedWithProgress),
+    });
+  } catch (err: unknown) {
+    console.error('Unexpected error fetching tasks:', err);
+    const message = err instanceof Error ? err.message : 'Internal server error';
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+/**
+ * Allows ANY authenticated user to create and assign tasks to anyone (or Everyone),
+ * optionally repeating daily through year-end and attaching a reference photo.
+ */
+export async function POST(request: Request) {
+  try {
+    const { user, profile, errorResponse } = await verifyAuthenticatedUser(request);
+    if (errorResponse) return errorResponse;
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const limit = consumeRateLimit(`tasks:write:${user.id}`, 60, 5 * 60_000);
+    if (!limit.allowed) {
+      return NextResponse.json(
+        { error: 'Too many task updates. Please wait a moment and try again.' },
+        { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } }
+      );
+    }
+
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request payload.' }, { status: 400 });
+    }
+
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    const date = typeof body.date === 'string' ? body.date.trim() : '';
+    const rawAssigned =
+      body.assignedTo !== undefined ? body.assignedTo : body.assigned_to;
+    const assignedTo =
+      typeof rawAssigned === 'string' && rawAssigned.trim() !== ''
+        ? rawAssigned.trim()
+        : null;
+    const repeatDaily = Boolean(body.repeatDaily);
+    const repeatDays = Number(body.repeatDays) || 365;
+    const rawPhotoPath =
+      typeof body.photoPath === 'string' && body.photoPath.trim() !== ''
+        ? body.photoPath.trim()
+        : null;
+
+    // Optional batch import (CSV rows)
+    if (Array.isArray(body.tasks)) {
+      if (profile?.role !== 'admin') {
+        return NextResponse.json({ error: 'Only admins can bulk import CSV tasks.' }, { status: 403 });
+      }
+      const batchRows: Array<{ date: string; title: string; assigned_to: string | null }> = [];
+      for (const item of body.tasks) {
+        const d = typeof item?.date === 'string' ? item.date.trim() : '';
+        const t = typeof item?.title === 'string' ? item.title.trim() : '';
+        const a = typeof item?.assigned_to === 'string' && item.assigned_to.trim() !== ''
+          ? item.assigned_to.trim()
+          : null;
+        if (!isValidIsoDate(d) || !t) {
+          return NextResponse.json({ error: 'Each imported task requires a valid date and title.' }, { status: 400 });
+        }
+        batchRows.push({ date: d, title: t, assigned_to: a });
+      }
+      if (batchRows.length === 0) {
+        return NextResponse.json({ error: 'No tasks provided.' }, { status: 400 });
+      }
+      const supabaseAdmin = getSupabaseAdmin();
+      const insertedAll: Array<{ id: string; date: string; title: string; assigned_to: string | null }> = [];
+      for (let i = 0; i < batchRows.length; i += 500) {
+        const slice = batchRows.slice(i, i + 500);
+        const { data: rows, error } = await supabaseAdmin
+          .from('tasks')
+          .insert(slice)
+          .select('id, date, title, assigned_to');
+        if (error) {
+          return NextResponse.json({ error: error.message }, { status: 400 });
+        }
+        if (rows) insertedAll.push(...rows);
+      }
+      await writeTaskMetadata(
+        supabaseAdmin,
+        insertedAll.map((r) => r.id),
+        {
+          photoPath: null,
+          assignedBy: user.id,
+          assignedByName: profile?.name || user.email || null,
+        }
+      );
+      return NextResponse.json({ tasks: insertedAll, count: insertedAll.length }, { status: 201 });
+    }
+
+    if (!title) {
+      return NextResponse.json({ error: 'Task title is required.' }, { status: 400 });
+    }
+    if (!isValidIsoDate(date)) {
+      return NextResponse.json({ error: 'Valid YYYY-MM-DD task date is required.' }, { status: 400 });
+    }
+    if (rawPhotoPath && !isSafeProofPath(rawPhotoPath)) {
+      return NextResponse.json({ error: 'Invalid photo storage path.' }, { status: 400 });
+    }
+
+    const supabaseAdmin = getSupabaseAdmin();
+
+    // Ensure assignee exists if targeted at a specific user
+    if (assignedTo) {
+      const { data: assignee, error: assigneeError } = await supabaseAdmin
+        .from('profiles')
+        .select('id')
+        .eq('id', assignedTo)
+        .single();
+      if (assigneeError || !assignee) {
+        return NextResponse.json({ error: 'Selected assignee does not exist.' }, { status: 400 });
+      }
+    }
+
+    const datesToCreate = repeatDaily ? buildDailyDates(date, repeatDays) : [date];
+    const rowsToInsert = datesToCreate.map((d) => ({
+      date: d,
+      title,
+      assigned_to: assignedTo,
+    }));
+
+    const { data: insertedRows, error: insertError } = await supabaseAdmin
+      .from('tasks')
+      .insert(rowsToInsert)
+      .select('id, date, title, assigned_to');
+
+    if (insertError) {
+      return NextResponse.json({ error: insertError.message }, { status: 400 });
+    }
+
+    const created = insertedRows || [];
+    const assignerName = profile?.name || user.email || null;
+
+    await writeTaskMetadata(
+      supabaseAdmin,
+      created.map((t) => t.id),
+      {
+        photoPath: rawPhotoPath,
+        assignedBy: user.id,
+        assignedByName: assignerName,
+      }
+    );
+
+    let signedUrl: string | null = null;
+    if (rawPhotoPath) {
+      const { data: signedData } = await supabaseAdmin.storage
+        .from(PROOFS_BUCKET)
+        .createSignedUrl(rawPhotoPath, 3600);
+      signedUrl = signedData?.signedUrl ?? null;
+    }
+
+    const enriched = created.map((t) => ({
+      ...t,
+      photo_path: rawPhotoPath,
+      photo_url: signedUrl,
+      assigned_by: user.id,
+      assigned_by_name: assignerName,
+    }));
+
+    return NextResponse.json(
+      { tasks: enriched, count: enriched.length },
+      { status: 201 }
+    );
+  } catch (err: unknown) {
+    console.error('Unexpected error creating task:', err);
+    const message = err instanceof Error ? err.message : 'Internal server error';
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+/**
+ * Allows admins or the user who assigned a task to delete it.
+ */
+export async function DELETE(request: Request) {
+  try {
+    const { user, profile, errorResponse } = await verifyAuthenticatedUser(request);
+    if (errorResponse) return errorResponse;
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const limit = consumeRateLimit(`tasks:write:${user.id}`, 60, 5 * 60_000);
+    if (!limit.allowed) {
+      return NextResponse.json(
+        { error: 'Too many task updates. Please wait a moment and try again.' },
+        { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } }
+      );
+    }
+
+    const url = new URL(request.url);
+    const queryId = url.searchParams.get('id');
+    const body = queryId ? null : await request.json().catch(() => null);
+    const taskId = (queryId || body?.id || '').trim();
+
+    if (!taskId) {
+      return NextResponse.json({ error: 'Task id is required.' }, { status: 400 });
+    }
+
+    const supabaseAdmin = getSupabaseAdmin();
+    const metaMap = await readTaskMetadataMap(supabaseAdmin, [taskId]);
+    const meta = metaMap[taskId];
+
+    const isAdmin = profile?.role === 'admin';
+    const isCreator = meta?.assignedBy === user.id;
+
+    if (!isAdmin && !isCreator) {
+      return NextResponse.json(
+        { error: 'Only admins or the task assigner can delete this task.' },
+        { status: 403 }
+      );
+    }
+
+    const { error: deleteError } = await supabaseAdmin
+      .from('tasks')
+      .delete()
+      .eq('id', taskId);
+
+    if (deleteError) {
+      return NextResponse.json({ error: deleteError.message }, { status: 400 });
+    }
+
+    await deleteTaskMetadata(supabaseAdmin, taskId);
+
+    return NextResponse.json({ success: true });
+  } catch (err: unknown) {
+    console.error('Unexpected error deleting task:', err);
+    const message = err instanceof Error ? err.message : 'Internal server error';
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}

@@ -3,19 +3,19 @@ import { Skeleton } from '@/components/ui/skeleton';
 
 export default function CalendarLoading() {
   return (
-    <div className="min-h-screen bg-[#14171B] text-[#D9DEE5]">
+    <div className="min-h-screen bg-[var(--tt-bg)] text-[var(--tt-text)]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-8 space-y-6">
         {/* Top shell bar skeleton */}
-        <div className="h-14 w-full rounded-2xl bg-[#1C1F24] border border-[#2F353D] flex items-center justify-between px-4 animate-pulse">
+        <div className="h-14 w-full rounded-2xl bg-[var(--tt-card)] border border-[var(--tt-border-subtle)] flex items-center justify-between px-4 animate-pulse">
           <div className="flex items-center space-x-3">
-            <div className="w-8 h-8 rounded-xl bg-[#252A31]" />
-            <div className="w-24 h-4 rounded bg-[#252A31]" />
+            <div className="w-8 h-8 rounded-xl bg-[var(--tt-surface)]" />
+            <div className="w-24 h-4 rounded bg-[var(--tt-surface)]" />
           </div>
           <div className="hidden sm:flex items-center space-x-2">
-            <div className="w-20 h-8 rounded-full bg-[#252A31]" />
-            <div className="w-20 h-8 rounded-full bg-[#252A31]" />
+            <div className="w-20 h-8 rounded-full bg-[var(--tt-surface)]" />
+            <div className="w-20 h-8 rounded-full bg-[var(--tt-surface)]" />
           </div>
-          <div className="w-8 h-8 rounded-full bg-[#252A31]" />
+          <div className="w-8 h-8 rounded-full bg-[var(--tt-surface)]" />
         </div>
 
         {/* Page title */}
@@ -33,8 +33,8 @@ export default function CalendarLoading() {
         </div>
 
         {/* Calendar grid skeleton card */}
-        <div className="p-6 rounded-[18px] bg-[#1C1F24] border border-[#2F353D] space-y-6">
-          <div className="flex items-center justify-between pb-4 border-b border-[#2F353D]">
+        <div className="p-6 rounded-[18px] bg-[var(--tt-card)] border border-[var(--tt-border-subtle)] space-y-6">
+          <div className="flex items-center justify-between pb-4 border-b border-[var(--tt-border-subtle)]">
             <Skeleton className="h-5 w-40" />
             <Skeleton className="h-5 w-24" />
           </div>

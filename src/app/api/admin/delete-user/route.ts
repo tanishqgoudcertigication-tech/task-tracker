@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSupabaseAdmin, verifyAdminUser } from '@/lib/supabase-admin';
+import { getSupabaseAdmin, invalidateAuthCacheForUser, verifyAdminUser } from '@/lib/supabase-admin';
 
 export async function POST(request: NextRequest) {
   // 1. Verify caller has admin role
@@ -25,6 +25,7 @@ export async function POST(request: NextRequest) {
     }
 
     const supabaseAdmin = getSupabaseAdmin();
+    invalidateAuthCacheForUser(userId);
 
     // 2. Safely reassign tasks assigned to this user to unassigned (everyone)
     await supabaseAdmin

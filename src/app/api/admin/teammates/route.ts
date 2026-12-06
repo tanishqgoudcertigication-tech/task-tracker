@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin, verifyAdminUser } from '@/lib/supabase-admin';
+import { isCommonWeakPassword } from '@/lib/password-policy';
 
 export async function GET(request: NextRequest) {
   // 1. Verify caller has admin role
@@ -47,7 +48,10 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    return NextResponse.json({ teammates });
+    return NextResponse.json(
+      { teammates },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Internal server error';
     return NextResponse.json({ error: msg }, { status: 500 });
@@ -72,6 +76,13 @@ export async function PATCH(request: NextRequest) {
     if (!password || typeof password !== 'string' || password.length < 6) {
       return NextResponse.json(
         { error: 'Password is required and must be at least 6 characters.' },
+        { status: 400 }
+      );
+    }
+
+    if (isCommonWeakPassword(password)) {
+      return NextResponse.json(
+        { error: 'Please choose a stronger password that is not a common default.' },
         { status: 400 }
       );
     }

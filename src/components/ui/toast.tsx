@@ -19,14 +19,14 @@ export function Toast({
   let role = 'status';
 
   if (type === 'success') {
-    styles = 'bg-[#34C759]/15 border-[#34C759]/35 text-[#D9DEE5]';
+    styles = 'bg-[#34C759]/15 border-[#34C759]/35 text-[var(--tt-text)]';
   } else if (type === 'error') {
-    styles = 'bg-[#FF3B30]/15 border-[#FF3B30]/35 text-[#D9DEE5]';
+    styles = 'bg-[#FF3B30]/15 border-[#FF3B30]/35 text-[var(--tt-text)]';
     role = 'alert';
   } else if (type === 'pending') {
-    styles = 'bg-[#FFB020]/15 border-[#FFB020]/35 text-[#D9DEE5]';
+    styles = 'bg-[#FFB020]/15 border-[#FFB020]/35 text-[var(--tt-text)]';
   } else {
-    styles = 'bg-[#252A31] border-[#2F353D] text-[#D9DEE5]';
+    styles = 'bg-[var(--tt-surface)] border-[var(--tt-border-subtle)] text-[var(--tt-text)]';
   }
 
   return (
@@ -36,13 +36,13 @@ export function Toast({
     >
       <div className="flex items-center gap-2.5">
         {type === 'success' && (
-          <span className="w-1.5 h-1.5 rounded-full bg-[#34C759] shadow-[0_0_6px_#34C759] shrink-0" />
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-green)] shadow-[0_0_6px_var(--tt-green)] shrink-0" />
         )}
         {type === 'error' && (
-          <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B30] shadow-[0_0_6px_#FF3B30] shrink-0" />
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)] shrink-0" />
         )}
         {type === 'pending' && (
-          <span className="w-1.5 h-1.5 rounded-full bg-[#FFB020] shadow-[0_0_6px_#FFB020] shrink-0" />
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-amber)] shadow-[0_0_6px_var(--tt-amber)] shrink-0" />
         )}
         <span>{message}</span>
       </div>
@@ -50,7 +50,7 @@ export function Toast({
         <button
           type="button"
           onClick={onDismiss}
-          className="text-[#9AA3AE] hover:text-[#D9DEE5] p-1 text-sm leading-none"
+          className="text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] p-1 text-sm leading-none cursor-pointer"
           aria-label="Dismiss alert"
         >
           ✕

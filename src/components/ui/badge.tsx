@@ -32,7 +32,7 @@ export function Badge({
   switch (status) {
     case 'approved':
       displayLabel = label || 'Approved';
-      colorStyles = 'text-[#34C759] bg-[#34C759]/15 border-[#34C759]/35';
+      colorStyles = 'text-[var(--tt-green)] bg-[#34C759]/15 border-[#34C759]/35';
       icon = (
         <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 13l4 4L19 7" />
@@ -42,7 +42,7 @@ export function Badge({
 
     case 'pending':
       displayLabel = label || 'Pending Review';
-      colorStyles = 'text-[#FFB020] bg-[#FFB020]/15 border-[#FFB020]/35';
+      colorStyles = 'text-[var(--tt-amber)] bg-[#FFB020]/15 border-[#FFB020]/35';
       icon = (
         <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <circle cx="12" cy="12" r="9" strokeWidth="2" />
@@ -53,7 +53,7 @@ export function Badge({
 
     case 'rejected':
       displayLabel = label || 'Rejected';
-      colorStyles = 'text-[#FF3B30] bg-[#FF3B30]/15 border-[#FF3B30]/35';
+      colorStyles = 'text-[var(--tt-accent)] bg-[#FF3B30]/15 border-[#FF3B30]/35';
       icon = (
         <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
@@ -63,7 +63,7 @@ export function Badge({
 
     case 'missed':
       displayLabel = label || 'Missed';
-      colorStyles = 'text-[#FF3B30] bg-[#FF3B30]/15 border-[#FF3B30]/35';
+      colorStyles = 'text-[var(--tt-accent)] bg-[#FF3B30]/15 border-[#FF3B30]/35';
       icon = (
         <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v4m0 4h.01M12 3a9 9 0 100 18 9 9 0 000-18z" />
@@ -73,33 +73,33 @@ export function Badge({
 
     case 'past_empty':
       displayLabel = label || 'No Submission';
-      colorStyles = 'text-[#9AA3AE] bg-[#252A31] border-[#2F353D]';
+      colorStyles = 'text-[var(--tt-text-muted)] bg-[var(--tt-surface)] border-[var(--tt-border-subtle)]';
       icon = (
-        <span className="w-1.5 h-1.5 rounded-full bg-[#9AA3AE]/60 shrink-0" />
+        <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-text-muted)]/60 shrink-0" />
       );
       break;
 
     case 'future':
       displayLabel = label || 'Upcoming';
-      colorStyles = 'text-[#9AA3AE] bg-transparent border-[#2F353D]';
+      colorStyles = 'text-[var(--tt-text-muted)] bg-transparent border-[var(--tt-border)]';
       icon = (
-        <span className="w-1.5 h-1.5 rounded-full border border-[#9AA3AE] shrink-0" />
+        <span className="w-1.5 h-1.5 rounded-full border border-[var(--tt-text-muted)] shrink-0" />
       );
       break;
 
     case 'admin':
       displayLabel = label || 'Admin';
-      colorStyles = 'text-[#D9DEE5] bg-[#252A31] border-[#2F353D] font-semibold';
+      colorStyles = 'text-[var(--tt-text)] bg-[var(--tt-surface)] border-[var(--tt-border-subtle)] font-semibold';
       break;
 
     case 'teammate':
       displayLabel = label || 'Teammate';
-      colorStyles = 'text-[#9AA3AE] bg-[#252A31] border-[#2F353D]';
+      colorStyles = 'text-[var(--tt-text-muted)] bg-[var(--tt-surface)] border-[var(--tt-border-subtle)]';
       break;
 
     default:
       displayLabel = label || String(status);
-      colorStyles = 'text-[#D9DEE5] bg-[#252A31] border-[#2F353D]';
+      colorStyles = 'text-[var(--tt-text)] bg-[var(--tt-surface)] border-[var(--tt-border-subtle)]';
   }
 
   return (

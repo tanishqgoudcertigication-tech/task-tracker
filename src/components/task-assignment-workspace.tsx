@@ -1,0 +1,1199 @@
+'use client';
+
+import React, { useState, useEffect, useMemo, useId } from 'react';
+import { DashboardShell } from '@/components/ui/dashboard-shell';
+import { Card } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Modal } from '@/components/ui/modal';
+import { Toast } from '@/components/ui/toast';
+import { Skeleton } from '@/components/ui/skeleton';
+import { EmptyState } from '@/components/ui/empty-state';
+import { PhotoPicker } from '@/components/ui/photo-picker';
+import { PhotoLightbox } from '@/components/ui/photo-lightbox';
+import { TaskProgressPill } from '@/components/ui/task-progress-pill';
+import { useAuth } from '@/context/auth-context';
+import { supabase, Profile } from '@/lib/supabase';
+import { type TaskWithProgress } from '@/lib/task-progress';
+import { uploadTaskPhoto } from '@/lib/photos';
+import { getCachedValue, setCachedValue, invalidateCachePrefixes } from '@/lib/client-cache';
+import {
+  getTodayIST,
+  formatISTDisplayDate,
+  formatMonthYear,
+  getMonthDays,
+} from '@/lib/date';
+import { parseAndValidateCSV, CSVTaskRow } from '@/lib/csv';
+
+const PAGE_SIZE = 50;
+
+interface TaskAssignmentWorkspaceProps {
+  isAdminView?: boolean;
+}
+
+/**
+ * Shared task creation, assignment, photo attachment, and listing workspace
+ * usable by all team members (/assign) as well as administrators (/admin/tasks).
+ */
+export function TaskAssignmentWorkspace({
+  isAdminView = false,
+}: TaskAssignmentWorkspaceProps) {
+  const { profile } = useAuth();
+  const fileInputId = useId();
+
+  const [todayDate] = useState(() => getTodayIST());
+
+  // All team members (admins & teammates) so anyone can assign to anyone
+  const [members, setMembers] = useState<Profile[]>(
+    () => getCachedValue<Profile[]>('shared:users') ?? []
+  );
+  const [pendingCount, setPendingCount] = useState(0);
+
+  // Search filter
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Active tab: 'single' | 'csv' (CSV shown only for admins)
+  const [activeTab, setActiveTab] = useState<'single' | 'csv'>('single');
+
+  // Form state: Add task
+  const [taskDate, setTaskDate] = useState(() => getTodayIST());
+  const [taskTitle, setTaskTitle] = useState('');
+  const [taskAssignee, setTaskAssignee] = useState<string>(''); // '' = Everyone
+  const [repeatDaily, setRepeatDaily] = useState(false);
+  const [repeatDays, setRepeatDays] = useState<number>(365);
+
+  // Assignment photo state
+  const [selectedPhotoFile, setSelectedPhotoFile] = useState<File | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+
+  const [submittingTask, setSubmittingTask] = useState(false);
+  const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // CSV upload state (admin only)
+  const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [csvRows, setCsvRows] = useState<CSVTaskRow[]>([]);
+  const [csvHasErrors, setCsvHasErrors] = useState(false);
+  const [csvErrorSummary, setCsvErrorSummary] = useState<string | null>(null);
+  const [csvTotalValid, setCsvTotalValid] = useState(0);
+  const [importingCsv, setImportingCsv] = useState(false);
+  const [csvSuccess, setCsvSuccess] = useState<string | null>(null);
+
+  // Task list filters & pagination
+  const [currentYear, setCurrentYear] = useState(() => {
+    const [y] = getTodayIST().split('-').map(Number);
+    return y;
+  });
+  const [currentMonth, setCurrentMonth] = useState(() => {
+    const [, m] = getTodayIST().split('-').map(Number);
+    return m;
+  });
+  const [filterAssignee, setFilterAssignee] = useState<string>('all');
+  const [currentPage, setCurrentPage] = useState(0);
+
+  // Task list data (initialized from cache for instant route switching)
+  const [initialTasksCache] = useState(() => {
+    const [y, m] = getTodayIST().split('-').map(Number);
+    const days = getMonthDays(y, m).length;
+    const first = `${y}-${String(m).padStart(2, '0')}-01`;
+    const last = `${y}-${String(m).padStart(2, '0')}-${String(days).padStart(2, '0')}`;
+    return getCachedValue<TaskWithProgress[]>(`tasks-progress:${first}:${last}`);
+  });
+  const [tasks, setTasks] = useState<TaskWithProgress[]>(() => initialTasksCache ?? []);
+  const [tasksLoading, setTasksLoading] = useState(() => !initialTasksCache);
+  const [tasksError, setTasksError] = useState<string | null>(null);
+
+  // Delete & lightbox modals
+  const [taskToDelete, setTaskToDelete] = useState<TaskWithProgress | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [lightboxPhoto, setLightboxPhoto] = useState<{
+    title: string;
+    subtitle?: string | null;
+    url: string | null;
+  } | null>(null);
+
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  // Clean up local object URL when preview changes or unmounts
+  useEffect(() => {
+    return () => {
+      if (photoPreviewUrl) {
+        URL.revokeObjectURL(photoPreviewUrl);
+      }
+    };
+  }, [photoPreviewUrl]);
+
+  const membersById = useMemo(() => {
+    const map: Record<string, Profile> = {};
+    for (const m of members) {
+      map[m.id] = m;
+    }
+    return map;
+  }, [members]);
+
+  const membersByEmail = useMemo(() => {
+    const map: Record<string, { id: string; name: string | null; email: string | null }> = {};
+    for (const m of members) {
+      if (m.email) {
+        map[m.email.toLowerCase()] = {
+          id: m.id,
+          name: m.name,
+          email: m.email,
+        };
+      }
+    }
+    return map;
+  }, [members]);
+
+  const getAccessToken = async (): Promise<string | null> => {
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token ?? null;
+  };
+
+  // Load all team members via authenticated API with cache hydration
+  useEffect(() => {
+    let ignore = false;
+    const cacheKey = 'shared:users';
+
+    async function loadMembers() {
+      try {
+        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        if (!token) return;
+
+        const res = await fetch('/api/users', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.users)) {
+          setCachedValue(cacheKey, data.users, 60_000);
+          if (!ignore) {
+            setMembers(data.users);
+          }
+        }
+      } catch (err) {
+        console.error('Error loading members:', err);
+      }
+    }
+
+    loadMembers();
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
+  // Load pending submissions count for admin notification badge
+  useEffect(() => {
+    if (!isAdminView) return;
+    async function loadPendingCount() {
+      try {
+        const { count } = await supabase
+          .from('submissions')
+          .select('*', { count: 'exact', head: true })
+          .eq('status', 'pending');
+        if (count !== null) setPendingCount(count);
+      } catch {
+        // ignore
+      }
+    }
+    loadPendingCount();
+  }, [isAdminView, refreshKey]);
+
+  const daysInMonth = useMemo(
+    () => getMonthDays(currentYear, currentMonth),
+    [currentYear, currentMonth]
+  );
+
+  const firstDayOfMonth = `${currentYear}-${String(currentMonth).padStart(2, '0')}-01`;
+  const lastDayOfMonth = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(
+    daysInMonth.length
+  ).padStart(2, '0')}`;
+
+  // Load month tasks enriched with photo URLs, assigner metadata, and live completion progress
+  useEffect(() => {
+    let ignore = false;
+    const cacheKey = `tasks-progress:${firstDayOfMonth}:${lastDayOfMonth}`;
+
+    async function fetchTasks() {
+      const cached = getCachedValue<TaskWithProgress[]>(cacheKey);
+      if (cached && refreshKey === 0) {
+        setTasks(cached);
+        setTasksLoading(false);
+      }
+
+      try {
+        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        if (!token) {
+          if (!ignore) setTasksLoading(false);
+          return;
+        }
+
+        const res = await fetch(
+          `/api/tasks?startDate=${encodeURIComponent(firstDayOfMonth)}&endDate=${encodeURIComponent(lastDayOfMonth)}&includeProgress=1`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+
+        if (!ignore) {
+          if (!res.ok) {
+            setTasksError(data.error || 'Failed to load tasks.');
+          } else {
+            const fetched = Array.isArray(data.tasks) ? (data.tasks as TaskWithProgress[]) : [];
+            setCachedValue(cacheKey, fetched);
+            setTasks(fetched);
+            setTasksError(null);
+          }
+          setTasksLoading(false);
+        }
+      } catch (err: unknown) {
+        if (!ignore) {
+          const msg = err instanceof Error ? err.message : 'Failed to load tasks.';
+          setTasksError(msg);
+          setTasksLoading(false);
+        }
+      }
+    }
+
+    fetchTasks();
+    return () => {
+      ignore = true;
+    };
+  }, [firstDayOfMonth, lastDayOfMonth, refreshKey]);
+
+  // Filter & paginate client-side cleanly
+  const filteredTasks = useMemo(() => {
+    let list = tasks;
+
+    if (filterAssignee === 'everyone') {
+      list = list.filter((t) => !t.assigned_to);
+    } else if (filterAssignee !== 'all') {
+      list = list.filter((t) => t.assigned_to === filterAssignee);
+    }
+
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      list = list.filter((t) => {
+        const assigneeName = t.assigned_to
+          ? membersById[t.assigned_to]?.name || membersById[t.assigned_to]?.email || ''
+          : 'everyone';
+        const assignerName = t.assigned_by_name || '';
+        return (
+          t.title.toLowerCase().includes(q) ||
+          t.date.includes(q) ||
+          assigneeName.toLowerCase().includes(q) ||
+          assignerName.toLowerCase().includes(q)
+        );
+      });
+    }
+
+    return list;
+  }, [tasks, filterAssignee, searchQuery, membersById]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredTasks.length / PAGE_SIZE));
+  const pagedTasks = useMemo(() => {
+    const start = currentPage * PAGE_SIZE;
+    return filteredTasks.slice(start, start + PAGE_SIZE);
+  }, [filteredTasks, currentPage]);
+
+  const clearSelectedPhoto = () => {
+    if (photoPreviewUrl) {
+      URL.revokeObjectURL(photoPreviewUrl);
+    }
+    setSelectedPhotoFile(null);
+    setPhotoPreviewUrl(null);
+  };
+
+  // Handle single or daily recurring task creation (for anyone!)
+  const handleCreateTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setFormSuccess(null);
+
+    if (!taskTitle.trim()) {
+      setFormError('Please enter a task title.');
+      return;
+    }
+
+    if (repeatDaily && (!repeatDays || repeatDays < 1 || repeatDays > 3650)) {
+      setFormError('Please select between 1 and 3650 repeat days.');
+      return;
+    }
+
+    setSubmittingTask(true);
+
+    try {
+      const token = await getAccessToken();
+      if (!token) {
+        throw new Error('Your session expired. Please sign in again.');
+      }
+
+      let uploadedPhotoPath: string | null = null;
+      if (selectedPhotoFile) {
+        const uploadResult = await uploadTaskPhoto(selectedPhotoFile, 'assigned', token);
+        uploadedPhotoPath = uploadResult.path;
+      }
+
+      const res = await fetch('/api/tasks', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          title: taskTitle.trim(),
+          date: taskDate,
+          assignedTo: taskAssignee || null,
+          repeatDaily,
+          repeatDays,
+          photoPath: uploadedPhotoPath,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to create task.');
+      }
+
+      const assigneeLabel = taskAssignee
+        ? membersById[taskAssignee]?.name || membersById[taskAssignee]?.email || 'selected teammate'
+        : 'Everyone';
+      const photoNote = uploadedPhotoPath ? ' with photo' : '';
+
+      if (repeatDaily) {
+        setFormSuccess(
+          `Assigned ${data.count ?? repeatDays} recurring tasks for "${taskTitle.trim()}" to ${assigneeLabel}${photoNote}.`
+        );
+      } else {
+        setFormSuccess(
+          `Assigned "${taskTitle.trim()}" for ${taskDate} to ${assigneeLabel}${photoNote}.`
+        );
+      }
+
+      setTaskTitle('');
+      setRepeatDaily(false);
+      clearSelectedPhoto();
+      invalidateCachePrefixes(['tasks:', 'tasks-progress:', 'today:', 'calendar:', 'admin:', 'reports:', 'notifications:']);
+      setRefreshKey((k) => k + 1);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to create task.';
+      setFormError(msg);
+    } finally {
+      setSubmittingTask(false);
+    }
+  };
+
+  // CSV upload handlers (admin view)
+  const handleCSVChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    setCsvSuccess(null);
+    setCsvErrorSummary(null);
+
+    if (!file) {
+      setCsvFile(null);
+      setCsvRows([]);
+      setCsvHasErrors(false);
+      return;
+    }
+
+    setCsvFile(file);
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const text = event.target?.result as string;
+      const parseResult = parseAndValidateCSV(text, membersByEmail);
+      setCsvRows(parseResult.rows);
+      setCsvHasErrors(parseResult.hasErrors);
+      setCsvTotalValid(parseResult.totalValid);
+      setCsvErrorSummary(parseResult.errorSummary);
+    };
+    reader.readAsText(file);
+  };
+
+  const handleConfirmCSV = async () => {
+    if (csvRows.length === 0 || csvHasErrors) return;
+
+    setImportingCsv(true);
+    setCsvErrorSummary(null);
+
+    try {
+      const token = await getAccessToken();
+      if (!token) throw new Error('Session expired.');
+
+      const res = await fetch('/api/tasks', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          tasks: csvRows.map((r) => ({
+            date: r.date,
+            title: r.title,
+            assigned_to: r.assigned_to,
+          })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'CSV import failed.');
+
+      setCsvSuccess(`Successfully imported ${data.count ?? csvRows.length} tasks from CSV!`);
+      setCsvFile(null);
+      setCsvRows([]);
+      setCsvHasErrors(false);
+      invalidateCachePrefixes(['tasks:', 'tasks-progress:', 'today:', 'calendar:', 'admin:', 'reports:', 'notifications:']);
+      setRefreshKey((k) => k + 1);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'CSV import failed.';
+      setCsvErrorSummary(msg);
+    } finally {
+      setImportingCsv(false);
+    }
+  };
+
+  const handleDeleteTask = async () => {
+    if (!taskToDelete) return;
+    setDeleting(true);
+    setDeleteError(null);
+
+    try {
+      const token = await getAccessToken();
+      if (!token) throw new Error('Session expired.');
+
+      const res = await fetch(`/api/tasks?id=${encodeURIComponent(taskToDelete.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to delete task.');
+
+      setTaskToDelete(null);
+      if (pagedTasks.length === 1 && currentPage > 0) {
+        setCurrentPage((p) => p - 1);
+      }
+      invalidateCachePrefixes(['tasks:', 'tasks-progress:', 'today:', 'calendar:', 'admin:', 'reports:', 'notifications:']);
+      setRefreshKey((k) => k + 1);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete task.';
+      setDeleteError(msg);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handlePrevMonth = () => {
+    setCurrentPage(0);
+    if (currentMonth === 1) {
+      setCurrentYear((y) => y - 1);
+      setCurrentMonth(12);
+    } else {
+      setCurrentMonth((m) => m - 1);
+    }
+  };
+
+  const handleNextMonth = () => {
+    setCurrentPage(0);
+    if (currentMonth === 12) {
+      setCurrentYear((y) => y + 1);
+      setCurrentMonth(1);
+    } else {
+      setCurrentMonth((m) => m + 1);
+    }
+  };
+
+  const isAdmin = profile?.role === 'admin';
+
+  return (
+    <DashboardShell
+      searchPlaceholder="Search tasks, assignees, or dates..."
+      searchValue={searchQuery}
+      onSearchChange={(q) => {
+        setSearchQuery(q);
+        setCurrentPage(0);
+      }}
+      pendingCount={pendingCount}
+    >
+      <div className="space-y-6">
+        {/* Page Heading */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--tt-text-strong)]">
+              {isAdminView ? 'Task Management' : 'Assign Tasks'}
+            </h1>
+            <p className="text-xs text-[var(--tt-text-muted)] mt-0.5">
+              Assign tasks to anyone on the team and optionally attach a reference photo &middot; {formatISTDisplayDate(todayDate)}
+            </p>
+          </div>
+        </div>
+
+        {/* Create / Assign Task Card */}
+        <Card className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--tt-border-subtle)] pb-4">
+            <div>
+              <h2 className="text-base font-semibold text-[var(--tt-text-strong)]">
+                Create & Assign Task
+              </h2>
+              <p className="text-xs text-[var(--tt-text-muted)]">
+                Assign to any teammate, admin, or Everyone with an optional task photo
+              </p>
+            </div>
+
+            {isAdminView && (
+              <div className="flex items-center p-1 bg-[var(--tt-surface)] rounded-xl border border-[var(--tt-border-subtle)] self-start">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('single')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                    activeTab === 'single'
+                      ? 'bg-[var(--tt-accent)] text-white shadow-sm'
+                      : 'text-[var(--tt-text-muted)] hover:text-[var(--tt-text-strong)]'
+                  }`}
+                >
+                  Single / Repeat Task
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('csv')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                    activeTab === 'csv'
+                      ? 'bg-[var(--tt-accent)] text-white shadow-sm'
+                      : 'text-[var(--tt-text-muted)] hover:text-[var(--tt-text-strong)]'
+                  }`}
+                >
+                  CSV Upload
+                </button>
+              </div>
+            )}
+          </div>
+
+          {activeTab === 'single' || !isAdminView ? (
+            <form onSubmit={handleCreateTask} className="space-y-5">
+              {formError && <Toast type="error" message={formError} />}
+              {formSuccess && <Toast type="success" message={formSuccess} />}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label
+                    htmlFor="assign-task-date"
+                    className="block text-xs font-medium text-[var(--tt-text-muted)] mb-1.5"
+                  >
+                    Date (IST)
+                  </label>
+                  <input
+                    id="assign-task-date"
+                    type="date"
+                    required
+                    value={taskDate}
+                    onChange={(e) => setTaskDate(e.target.value)}
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3.5 py-2.5 text-xs text-[var(--tt-text)] focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="assign-task-title"
+                    className="block text-xs font-medium text-[var(--tt-text-muted)] mb-1.5"
+                  >
+                    Task Title
+                  </label>
+                  <input
+                    id="assign-task-title"
+                    type="text"
+                    required
+                    placeholder="e.g. Inspect floor inventory"
+                    value={taskTitle}
+                    onChange={(e) => setTaskTitle(e.target.value)}
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3.5 py-2.5 text-xs text-[var(--tt-text)] placeholder-[var(--tt-text-muted)]/50 focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="assign-task-assignee"
+                    className="block text-xs font-medium text-[var(--tt-text-muted)] mb-1.5"
+                  >
+                    Assign To
+                  </label>
+                  <select
+                    id="assign-task-assignee"
+                    value={taskAssignee}
+                    onChange={(e) => setTaskAssignee(e.target.value)}
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3.5 py-2.5 text-xs text-[var(--tt-text)] focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all"
+                  >
+                    <option value="">Everyone (Unassigned)</option>
+                    {members.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {(m.name || m.email || 'Member')}
+                        {m.id === profile?.id ? ' (You)' : m.role === 'admin' ? ' (Admin)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Optional Reference Photo for Task to be Assigned */}
+              <PhotoPicker
+                label="Task Reference Photo (Optional)"
+                previewUrl={photoPreviewUrl}
+                fileName={selectedPhotoFile?.name ?? null}
+                disabled={submittingTask}
+                onSelect={(file, previewUrl) => {
+                  if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
+                  setSelectedPhotoFile(file);
+                  setPhotoPreviewUrl(previewUrl);
+                }}
+                onRemove={clearSelectedPhoto}
+              />
+
+              {/* Repeat Daily Option & Submit */}
+              <div className="pt-4 border-t border-[var(--tt-border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <label className="flex items-center gap-3 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={repeatDaily}
+                    onChange={(e) => setRepeatDaily(e.target.checked)}
+                    className="w-4 h-4 rounded border-[var(--tt-border)] bg-[var(--tt-surface)] text-[var(--tt-accent)] focus:ring-[var(--tt-accent)] accent-[var(--tt-accent)]"
+                  />
+                  <span className="text-xs font-medium text-[var(--tt-text)]">
+                    Repeat daily (bulk generate)
+                  </span>
+                </label>
+
+                {repeatDaily && (
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="assign-repeat-days" className="text-xs text-[var(--tt-text-muted)]">
+                      Number of days:
+                    </label>
+                    <input
+                      id="assign-repeat-days"
+                      type="number"
+                      min={1}
+                      max={3650}
+                      value={repeatDays}
+                      onChange={(e) => setRepeatDays(parseInt(e.target.value, 10) || 1)}
+                      className="w-24 min-h-[38px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3 py-1.5 text-xs text-[var(--tt-text)] focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  loading={submittingTask}
+                  className="sm:ml-auto"
+                >
+                  {repeatDaily ? `Assign ${repeatDays} Daily Tasks` : 'Assign Task'}
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-5">
+              {csvSuccess && <Toast type="success" message={csvSuccess} />}
+              {csvErrorSummary && <Toast type="error" message={csvErrorSummary} />}
+
+              <div className="space-y-2">
+                <label
+                  htmlFor={fileInputId}
+                  className="group relative w-full p-8 rounded-2xl border-2 border-dashed border-[var(--tt-border)] hover:border-[var(--tt-accent)] bg-[var(--tt-surface)]/40 hover:bg-[var(--tt-surface)]/70 transition-all flex flex-col items-center justify-center text-center cursor-pointer"
+                >
+                  <div className="w-12 h-12 rounded-full bg-[var(--tt-card)] border border-[var(--tt-border-subtle)] flex items-center justify-center mb-3 group-hover:scale-105 group-hover:border-[var(--tt-accent)] transition-all">
+                    <svg className="w-5 h-5 text-[var(--tt-text-muted)] group-hover:text-[var(--tt-accent)] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                    </svg>
+                  </div>
+                  <span className="text-xs font-medium text-[var(--tt-text)] block mb-1">
+                    {csvFile ? csvFile.name : 'Choose CSV file to upload'}
+                  </span>
+                  <span className="text-[11px] text-[var(--tt-text-muted)]">
+                    Columns required: <code className="bg-[var(--tt-card)] px-1.5 py-0.5 rounded text-[var(--tt-text)] border border-[var(--tt-border-subtle)]">date,title,assigned_email</code>
+                  </span>
+                </label>
+                <input
+                  id={fileInputId}
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={handleCSVChange}
+                  className="sr-only"
+                />
+              </div>
+
+              {csvRows.length > 0 && (
+                <div className="space-y-4 pt-2">
+                  <div className="flex items-center justify-between text-xs text-[var(--tt-text-muted)]">
+                    <span>
+                      Preview: {csvRows.length} rows ({csvTotalValid} valid)
+                    </span>
+                    {csvHasErrors ? (
+                      <span className="text-[var(--tt-accent)] font-semibold flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)]" />
+                        Errors detected. Fix rows before confirming.
+                      </span>
+                    ) : (
+                      <span className="text-[var(--tt-green)] font-semibold flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-green)]" />
+                        All rows validated.
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="max-h-64 overflow-y-auto rounded-xl border border-[var(--tt-border-subtle)] bg-[var(--tt-bg)]">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="sticky top-0 bg-[var(--tt-surface)] border-b border-[var(--tt-border-subtle)] text-[11px] font-medium tracking-wide uppercase text-[var(--tt-text-muted)]">
+                        <tr>
+                          <th className="p-3">Date</th>
+                          <th className="p-3">Title</th>
+                          <th className="p-3">Assignee Email</th>
+                          <th className="p-3">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--tt-border-subtle)]">
+                        {csvRows.map((row, idx) => (
+                          <tr
+                            key={idx}
+                            className={row.error ? 'bg-[#FF3B30]/10' : 'hover:bg-[var(--tt-surface)]/40'}
+                          >
+                            <td className="p-3 font-mono text-[11px] text-[var(--tt-text)]">{row.date}</td>
+                            <td className="p-3 text-[var(--tt-text)]">{row.title}</td>
+                            <td className="p-3 text-[var(--tt-text-muted)]">
+                              {row.assigned_email || <span className="italic">Everyone</span>}
+                            </td>
+                            <td className="p-3">
+                              {row.error ? (
+                                <span className="text-[var(--tt-accent)] font-medium">{row.error}</span>
+                              ) : (
+                                <span className="text-[var(--tt-green)] font-medium">Valid</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="flex justify-end gap-3 pt-2">
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        setCsvFile(null);
+                        setCsvRows([]);
+                        setCsvHasErrors(false);
+                      }}
+                    >
+                      Clear
+                    </Button>
+                    <Button
+                      variant="primary"
+                      loading={importingCsv}
+                      disabled={csvHasErrors || csvRows.length === 0}
+                      onClick={handleConfirmCSV}
+                    >
+                      Confirm & Import {csvRows.length} Tasks
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
+
+        {/* Task List View */}
+        <Card className="space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--tt-border-subtle)] pb-4">
+            <div>
+              <h2 className="text-base font-semibold text-[var(--tt-text-strong)]">
+                Assigned Tasks
+              </h2>
+              <p className="text-xs text-[var(--tt-text-muted)]">
+                {filteredTasks.length} tasks in {formatMonthYear(currentYear, currentMonth)}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5 bg-[var(--tt-surface)] border border-[var(--tt-border)] rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={handlePrevMonth}
+                  aria-label="Previous Month"
+                  className="p-1.5 rounded-lg hover:bg-[var(--tt-card)] text-[var(--tt-text-muted)] hover:text-[var(--tt-text-strong)] transition-colors cursor-pointer"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M15 19l-7-7 7-7" />
+                  </svg>
+                </button>
+                <span className="text-xs font-medium text-[var(--tt-text-strong)] min-w-[110px] text-center">
+                  {formatMonthYear(currentYear, currentMonth)}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleNextMonth}
+                  aria-label="Next Month"
+                  className="p-1.5 rounded-lg hover:bg-[var(--tt-card)] text-[var(--tt-text-muted)] hover:text-[var(--tt-text-strong)] transition-colors cursor-pointer"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M9 5l7 7-7 7" />
+                  </svg>
+                </button>
+              </div>
+
+              <select
+                aria-label="Filter by assignee"
+                value={filterAssignee}
+                onChange={(e) => {
+                  setFilterAssignee(e.target.value);
+                  setCurrentPage(0);
+                }}
+                className="min-h-[38px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3 py-1.5 text-xs text-[var(--tt-text)] focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none"
+              >
+                <option value="all">All Assignees</option>
+                <option value="everyone">Everyone (Unassigned)</option>
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name || m.email}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {tasksError && <Toast type="error" message={tasksError} />}
+
+          {tasksLoading ? (
+            <div className="space-y-3">
+              {[...Array(5)].map((_, i) => (
+                <Skeleton key={i} className="h-12 w-full rounded-xl" />
+              ))}
+            </div>
+          ) : pagedTasks.length === 0 ? (
+            <EmptyState
+              title="No tasks found"
+              description={
+                searchQuery
+                  ? `No tasks match "${searchQuery}" in ${formatMonthYear(currentYear, currentMonth)}.`
+                  : `No tasks scheduled for ${formatMonthYear(currentYear, currentMonth)}.`
+              }
+            />
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden sm:block overflow-x-auto rounded-[14px] border border-[var(--tt-border-subtle)] bg-[var(--tt-bg)]">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-[var(--tt-surface)] border-b border-[var(--tt-border-subtle)] text-[11px] font-medium tracking-wide uppercase text-[var(--tt-text-muted)]">
+                    <tr>
+                      <th scope="col" className="p-3.5 min-w-[120px]">Date</th>
+                      <th scope="col" className="p-3.5">Task</th>
+                      <th scope="col" className="p-3.5 min-w-[100px]">Photos</th>
+                      <th scope="col" className="p-3.5 min-w-[140px]">Assignee</th>
+                      <th scope="col" className="p-3.5 min-w-[165px]">Progress</th>
+                      <th scope="col" className="p-3.5 text-right min-w-[100px]">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--tt-border-subtle)]">
+                    {pagedTasks.map((task) => {
+                      const assignee = task.assigned_to ? membersById[task.assigned_to] : null;
+                      const isToday = task.date === todayDate;
+                      const canDelete = isAdmin || (Boolean(profile?.id) && task.assigned_by === profile?.id);
+
+                      return (
+                        <tr key={task.id} className="hover:bg-[var(--tt-surface)]/40 transition-colors">
+                          <td className="p-3.5 font-mono text-[11px] text-[var(--tt-text)]">
+                            <span className="flex items-center gap-2">
+                              {task.date}
+                              {isToday && (
+                                <span className="w-2 h-2 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)]" />
+                              )}
+                            </span>
+                          </td>
+                          <td className="p-3.5">
+                            <p className="font-medium text-[var(--tt-text)]">{task.title}</p>
+                            {task.assigned_by_name && (
+                              <p className="text-[11px] text-[var(--tt-text-muted)] mt-0.5">
+                                Assigned by {task.assigned_by_name}
+                              </p>
+                            )}
+                          </td>
+                          <td className="p-3.5">
+                            <div className="flex items-center gap-1.5">
+                              {task.photo_url && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxPhoto({
+                                      title: `${task.title} — Reference Photo`,
+                                      subtitle: `${task.date}${task.assigned_by_name ? ` · Assigned by ${task.assigned_by_name}` : ''}`,
+                                      url: task.photo_url ?? null,
+                                    })
+                                  }
+                                  aria-label={`View assigned photo for ${task.title}`}
+                                  className="rounded-lg overflow-hidden border border-[var(--tt-border)] hover:border-[var(--tt-accent)] transition-colors cursor-pointer"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={task.photo_url}
+                                    alt={`Task reference photo for ${task.title}`}
+                                    width={36}
+                                    height={36}
+                                    loading="lazy"
+                                    className="w-9 h-9 object-cover"
+                                  />
+                                </button>
+                              )}
+                              {task.completion_photo_url && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxPhoto({
+                                      title: `${task.title} — Completion Photo`,
+                                      subtitle: `${task.date} · Submitted Proof`,
+                                      url: task.completion_photo_url ?? null,
+                                    })
+                                  }
+                                  aria-label={`View completion photo for ${task.title}`}
+                                  className="rounded-lg overflow-hidden border border-[#34C759]/50 hover:border-[#34C759] transition-colors cursor-pointer"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={task.completion_photo_url}
+                                    alt={`Completion proof photo for ${task.title}`}
+                                    width={36}
+                                    height={36}
+                                    loading="lazy"
+                                    className="w-9 h-9 object-cover"
+                                  />
+                                </button>
+                              )}
+                              {!task.photo_url && !task.completion_photo_url && (
+                                <span className="text-[11px] text-[var(--tt-text-muted)]">&mdash;</span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="p-3.5">
+                            {assignee ? (
+                              <Badge
+                                status={assignee.role === 'admin' ? 'pending' : 'teammate'}
+                                label={assignee.name || assignee.email || 'Member'}
+                              />
+                            ) : (
+                              <span className="text-[11px] text-[var(--tt-text-muted)] italic">Everyone</span>
+                            )}
+                          </td>
+                          <td className="p-3.5">
+                            <TaskProgressPill
+                              state={task.progress_state || 'awaiting'}
+                              label={task.progress_label || 'In Progress'}
+                              percent={task.completion_percent ?? 0}
+                              taskTitle={task.title}
+                            />
+                          </td>
+                          <td className="p-3.5 text-right">
+                            {canDelete ? (
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                onClick={() => setTaskToDelete(task)}
+                              >
+                                Delete
+                              </Button>
+                            ) : (
+                              <span className="text-[11px] text-[var(--tt-text-muted)]">&mdash;</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Cards */}
+              <div className="sm:hidden space-y-3">
+                {pagedTasks.map((task) => {
+                  const assignee = task.assigned_to ? membersById[task.assigned_to] : null;
+                  const isToday = task.date === todayDate;
+                  const canDelete = isAdmin || (Boolean(profile?.id) && task.assigned_by === profile?.id);
+
+                  return (
+                    <div
+                      key={task.id}
+                      className="p-4 rounded-xl bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] space-y-2.5 shadow-sm"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-mono text-[11px] text-[var(--tt-text-muted)] flex items-center gap-1.5">
+                          {task.date}
+                          {isToday && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)]" />
+                          )}
+                        </span>
+                        {assignee ? (
+                          <Badge
+                            status={assignee.role === 'admin' ? 'pending' : 'teammate'}
+                            label={assignee.name || assignee.email || 'Member'}
+                          />
+                        ) : (
+                          <span className="text-[11px] text-[var(--tt-text-muted)] italic">Everyone</span>
+                        )}
+                      </div>
+
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[var(--tt-text)]">{task.title}</p>
+                          {task.assigned_by_name && (
+                            <p className="text-[11px] text-[var(--tt-text-muted)] mt-0.5">
+                              Assigned by {task.assigned_by_name}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {task.photo_url && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLightboxPhoto({
+                                  title: `${task.title} — Reference Photo`,
+                                  subtitle: `${task.date}${task.assigned_by_name ? ` · Assigned by ${task.assigned_by_name}` : ''}`,
+                                  url: task.photo_url ?? null,
+                                })
+                              }
+                              aria-label={`View assigned photo for ${task.title}`}
+                              className="shrink-0 rounded-lg overflow-hidden border border-[var(--tt-border)]"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={task.photo_url}
+                                alt={`Task reference photo for ${task.title}`}
+                                width={44}
+                                height={44}
+                                loading="lazy"
+                                className="w-11 h-11 object-cover"
+                              />
+                            </button>
+                          )}
+                          {task.completion_photo_url && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLightboxPhoto({
+                                  title: `${task.title} — Completion Photo`,
+                                  subtitle: `${task.date} · Submitted Proof`,
+                                  url: task.completion_photo_url ?? null,
+                                })
+                              }
+                              aria-label={`View completion photo for ${task.title}`}
+                              className="shrink-0 rounded-lg overflow-hidden border border-[#34C759]/50"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={task.completion_photo_url}
+                                alt={`Completion proof photo for ${task.title}`}
+                                width={44}
+                                height={44}
+                                loading="lazy"
+                                className="w-11 h-11 object-cover"
+                              />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <TaskProgressPill
+                        state={task.progress_state || 'awaiting'}
+                        label={task.progress_label || 'In Progress'}
+                        percent={task.completion_percent ?? 0}
+                        taskTitle={task.title}
+                      />
+
+                      {canDelete && (
+                        <div className="pt-2 flex justify-end border-t border-[var(--tt-border-subtle)]">
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            onClick={() => setTaskToDelete(task)}
+                          >
+                            Delete Task
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {totalPages > 1 && (
+                <div className="flex items-center justify-between text-xs text-[var(--tt-text-muted)] pt-3 border-t border-[var(--tt-border-subtle)]">
+                  <span>
+                    Page {currentPage + 1} of {totalPages}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={currentPage === 0}
+                      onClick={() => setCurrentPage((p) => p - 1)}
+                    >
+                      Previous
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={currentPage + 1 >= totalPages}
+                      onClick={() => setCurrentPage((p) => p + 1)}
+                    >
+                      Next
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </Card>
+      </div>
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(taskToDelete)}
+        onClose={() => {
+          setTaskToDelete(null);
+          setDeleteError(null);
+        }}
+        title="Delete Task"
+      >
+        {taskToDelete && (
+          <div className="space-y-4">
+            <p className="text-xs text-[var(--tt-text)] leading-relaxed">
+              Are you sure you want to delete{' '}
+              <strong className="text-[var(--tt-text-strong)]">&quot;{taskToDelete.title}&quot;</strong>{' '}
+              scheduled for{' '}
+              <span className="font-mono text-[var(--tt-accent)]">{taskToDelete.date}</span>?
+            </p>
+            {deleteError && <Toast type="error" message={deleteError} />}
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <Button
+                variant="secondary"
+                disabled={deleting}
+                onClick={() => setTaskToDelete(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                loading={deleting}
+                onClick={handleDeleteTask}
+              >
+                Delete Task
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Photo Lightbox Modal */}
+      <PhotoLightbox
+        open={Boolean(lightboxPhoto)}
+        onClose={() => setLightboxPhoto(null)}
+        title={lightboxPhoto?.title || 'Task Photo'}
+        subtitle={lightboxPhoto?.subtitle}
+        imageUrl={lightboxPhoto?.url ?? null}
+      />
+    </DashboardShell>
+  );
+}

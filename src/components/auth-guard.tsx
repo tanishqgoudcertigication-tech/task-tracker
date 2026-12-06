@@ -11,11 +11,16 @@ interface AuthGuardProps {
 }
 
 export function AuthGuard({ children, allowedRoles }: AuthGuardProps) {
-  const { user, profile, loading } = useAuth();
+  const { user, profile, loading, isPasswordRecovery } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
     if (loading) return;
+
+    if (isPasswordRecovery) {
+      router.replace('/reset-password');
+      return;
+    }
 
     // Logged-out users go to /login
     if (!user) {
@@ -35,13 +40,13 @@ export function AuthGuard({ children, allowedRoles }: AuthGuardProps) {
         }
       }
     }
-  }, [user, profile, loading, allowedRoles, router]);
+  }, [user, profile, loading, isPasswordRecovery, allowedRoles, router]);
 
   // Show clean minimal loader while resolving auth or if unauthorized on protected pages
-  if (loading || !user) {
+  if (loading || !user || isPasswordRecovery) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#14171B] p-4">
-        <div className="w-6 h-6 border-2 border-[#2F353D] border-t-[#FF3B30] rounded-full animate-spin" />
+      <div className="min-h-screen flex items-center justify-center bg-[var(--tt-bg)] p-4">
+        <div className="w-6 h-6 border-2 border-[var(--tt-border-subtle)] border-t-[var(--tt-accent)] rounded-full animate-spin" />
       </div>
     );
   }
@@ -49,8 +54,8 @@ export function AuthGuard({ children, allowedRoles }: AuthGuardProps) {
   // If role restriction is present and role doesn't match yet, keep showing spinner during redirect
   if (allowedRoles && (!profile || !allowedRoles.includes(profile.role))) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#14171B] p-4">
-        <div className="w-6 h-6 border-2 border-[#2F353D] border-t-[#FF3B30] rounded-full animate-spin" />
+      <div className="min-h-screen flex items-center justify-center bg-[var(--tt-bg)] p-4">
+        <div className="w-6 h-6 border-2 border-[var(--tt-border-subtle)] border-t-[var(--tt-accent)] rounded-full animate-spin" />
       </div>
     );
   }

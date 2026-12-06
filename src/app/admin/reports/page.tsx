@@ -10,6 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ProgressBar } from '@/components/ui/progress-bar';
 import { supabase, Profile, Task, Submission } from '@/lib/supabase';
+import { getCachedValue, setCachedValue } from '@/lib/client-cache';
 import {
   getTodayIST,
   formatMonthYear,
@@ -47,49 +48,58 @@ function ReportsContent() {
   const [searchQuery, setSearchQuery] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
 
-  // Data states from exactly 3 queries
-  const [teammates, setTeammates] = useState<Profile[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [submissions, setSubmissions] = useState<Submission[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Data states from parallel queries (cached for instant tab switching)
+  const [initialReportsCache] = useState(() =>
+    getCachedValue<{
+      teammates: Profile[];
+      tasks: Task[];
+      submissions: Submission[];
+    }>('reports:all')
+  );
+  const [teammates, setTeammates] = useState<Profile[]>(() => initialReportsCache?.teammates ?? []);
+  const [tasks, setTasks] = useState<Task[]>(() => initialReportsCache?.tasks ?? []);
+  const [submissions, setSubmissions] = useState<Submission[]>(() => initialReportsCache?.submissions ?? []);
+  const [loading, setLoading] = useState(() => !initialReportsCache);
   const [error, setError] = useState<string | null>(null);
 
-  // Fetch profiles, tasks, and submissions in THREE queries total
+  // Fetch profiles, tasks, and submissions in parallel with instant cache hydration
   useEffect(() => {
     let ignore = false;
+    const cacheKey = 'reports:all';
 
     async function loadData() {
-      setError(null);
-
       try {
-        // Query 1: Teammate profiles
-        const { data: profilesData, error: profilesError } = await supabase
-          .from('profiles')
-          .select('id, name, email, role')
-          .eq('role', 'teammate')
-          .order('name', { ascending: true });
+        const [profilesRes, tasksRes, subsRes] = await Promise.all([
+          supabase
+            .from('profiles')
+            .select('id, name, email, role')
+            .eq('role', 'teammate')
+            .order('name', { ascending: true }),
+          supabase
+            .from('tasks')
+            .select('id, date, title, assigned_to')
+            .order('date', { ascending: true }),
+          supabase
+            .from('submissions')
+            .select('id, user_id, date, status, task_status'),
+        ]);
 
-        if (profilesError) throw profilesError;
+        if (profilesRes.error) throw profilesRes.error;
+        if (tasksRes.error) throw tasksRes.error;
+        if (subsRes.error) throw subsRes.error;
 
-        // Query 2: All tasks to determine earliest task date & assignees
-        const { data: tasksData, error: tasksError } = await supabase
-          .from('tasks')
-          .select('id, date, title, assigned_to')
-          .order('date', { ascending: true });
+        const nextData = {
+          teammates: profilesRes.data || [],
+          tasks: tasksRes.data || [],
+          submissions: subsRes.data || [],
+        };
 
-        if (tasksError) throw tasksError;
-
-        // Query 3: All submissions
-        const { data: subsData, error: subsError } = await supabase
-          .from('submissions')
-          .select('id, user_id, date, status, task_status');
-
-        if (subsError) throw subsError;
+        setCachedValue(cacheKey, nextData);
 
         if (!ignore) {
-          setTeammates(profilesData || []);
-          setTasks(tasksData || []);
-          setSubmissions(subsData || []);
+          setTeammates(nextData.teammates);
+          setTasks(nextData.tasks);
+          setSubmissions(nextData.submissions);
           setLoading(false);
         }
       } catch (err: unknown) {
@@ -321,16 +331,16 @@ function ReportsContent() {
         {/* Header & Month Filter */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
-            <span className="text-[10px] tracking-[0.25em] font-medium text-[#9AA3AE] uppercase block">
+            <span className="text-[10px] tracking-[0.25em] font-medium text-[var(--tt-text-muted)] uppercase block">
               ANALYTICS & METRICS
             </span>
-            <h1 className="font-serif text-3xl sm:text-4xl font-light text-[#D9DEE5] tracking-tight">
+            <h1 className="font-serif text-3xl sm:text-4xl font-light text-[var(--tt-text)] tracking-tight">
               Team Performance
             </h1>
           </div>
 
           {/* Month Selector with rounded pill container */}
-          <div className="flex items-center gap-3 self-start sm:self-auto bg-[#252A31] border border-[#2F353D] p-1.5 rounded-full">
+          <div className="flex items-center gap-3 self-start sm:self-auto bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] p-1.5 rounded-full">
             <Button
               variant="icon"
               size="sm"
@@ -341,7 +351,7 @@ function ReportsContent() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M15.75 19.5L8.25 12l7.5-7.5" />
               </svg>
             </Button>
-            <span className="text-xs font-semibold text-[#D9DEE5] min-w-[120px] text-center">
+            <span className="text-xs font-semibold text-[var(--tt-text)] min-w-[120px] text-center">
               {formatMonthYear(currentYear, currentMonth - 1)}
             </span>
             <Button
@@ -368,36 +378,36 @@ function ReportsContent() {
           <>
             {/* 3 Summary Stats separated by thin lines */}
             <Card stagger={1} className="!p-0 overflow-hidden">
-              <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#2F353D] text-center">
+              <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--tt-border-subtle)] text-center">
                 <div className="p-6 flex flex-col items-center justify-center">
-                  <span className="text-[11px] font-medium tracking-wide uppercase text-[#9AA3AE] mb-1">
+                  <span className="text-[11px] font-medium tracking-wide uppercase text-[var(--tt-text-muted)] mb-1">
                     Avg Completion Rate
                   </span>
-                  <p className="font-serif text-4xl sm:text-5xl font-light text-[#D9DEE5]">
+                  <p className="font-serif text-4xl sm:text-5xl font-light text-[var(--tt-text)]">
                     {avgCompletion}%
                   </p>
-                  <span className="text-[11px] text-[#9AA3AE] mt-1">across all teammates</span>
+                  <span className="text-[11px] text-[var(--tt-text-muted)] mt-1">across all teammates</span>
                 </div>
 
                 <div className="p-6 flex flex-col items-center justify-center">
-                  <div className="flex items-center gap-1.5 mb-1 text-[11px] font-medium tracking-wide uppercase text-[#9AA3AE]">
+                  <div className="flex items-center gap-1.5 mb-1 text-[11px] font-medium tracking-wide uppercase text-[var(--tt-text-muted)]">
                     <span>Highest Streak</span>
-                    <span className="w-2 h-2 rounded-full bg-[#FF3B30] shadow-[0_0_8px_#FF3B30]" />
+                    <span className="w-2 h-2 rounded-full bg-[var(--tt-accent)] shadow-[0_0_8px_var(--tt-accent)]" />
                   </div>
-                  <p className="font-serif text-4xl sm:text-5xl font-light text-[#D9DEE5]">
+                  <p className="font-serif text-4xl sm:text-5xl font-light text-[var(--tt-text)]">
                     {maxStreak}
                   </p>
-                  <span className="text-[11px] text-[#9AA3AE] mt-1">consecutive days</span>
+                  <span className="text-[11px] text-[var(--tt-text-muted)] mt-1">consecutive days</span>
                 </div>
 
                 <div className="p-6 flex flex-col items-center justify-center">
-                  <span className="text-[11px] font-medium tracking-wide uppercase text-[#34C759] mb-1">
+                  <span className="text-[11px] font-medium tracking-wide uppercase text-[var(--tt-green)] mb-1">
                     Monthly Approvals
                   </span>
-                  <p className="font-serif text-4xl sm:text-5xl font-light text-[#34C759]">
+                  <p className="font-serif text-4xl sm:text-5xl font-light text-[var(--tt-green)]">
                     {totalMonthApproved}
                   </p>
-                  <span className="text-[11px] text-[#9AA3AE] mt-1">
+                  <span className="text-[11px] text-[var(--tt-text-muted)] mt-1">
                     for {formatMonthYear(currentYear, currentMonth - 1)}
                   </span>
                 </div>
@@ -406,16 +416,16 @@ function ReportsContent() {
 
             {/* Leaderboard Table Card */}
             <Card stagger={2} className="space-y-6">
-              <div className="border-b border-[#2F353D] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="border-b border-[var(--tt-border-subtle)] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <span className="text-[10px] tracking-[0.2em] font-medium text-[#9AA3AE] uppercase block mb-1">
+                  <span className="text-[10px] tracking-[0.2em] font-medium text-[var(--tt-text-muted)] uppercase block mb-1">
                     STANDINGS
                   </span>
-                  <h2 className="font-serif text-2xl font-light text-[#D9DEE5]">
+                  <h2 className="font-serif text-2xl font-light text-[var(--tt-text)]">
                     Consistency Leaderboard
                   </h2>
                 </div>
-                <span className="text-xs text-[#9AA3AE]">
+                <span className="text-xs text-[var(--tt-text-muted)]">
                   Sorted by completion %, then streak
                 </span>
               </div>
@@ -432,49 +442,49 @@ function ReportsContent() {
               ) : (
                 <>
                   {/* Desktop Table with Thin Row Dividers */}
-                  <div className="hidden md:block overflow-x-auto rounded-[14px] border border-[#2F353D] bg-[#14171B]">
+                  <div className="hidden md:block overflow-x-auto rounded-[14px] border border-[var(--tt-border-subtle)] bg-[var(--tt-bg)]">
                     <table className="w-full text-left text-xs border-collapse">
-                      <thead className="bg-[#252A31] border-b border-[#2F353D] text-[11px] font-medium tracking-wide uppercase text-[#9AA3AE]">
+                      <thead className="bg-[var(--tt-surface)] border-b border-[var(--tt-border-subtle)] text-[11px] font-medium tracking-wide uppercase text-[var(--tt-text-muted)]">
                         <tr>
                           <th className="p-3.5 w-16 text-center">Rank</th>
                           <th className="p-3.5">Teammate</th>
                           <th className="p-3.5 min-w-[200px]">Overall Completion</th>
                           <th className="p-3.5 text-center">Streak</th>
-                          <th className="p-3.5 text-center text-[#34C759]">Appr.</th>
-                          <th className="p-3.5 text-center text-[#FFB020]">Pend.</th>
-                          <th className="p-3.5 text-center text-[#FF3B30]">Rej.</th>
-                          <th className="p-3.5 text-center text-[#9AA3AE]">Missed</th>
-                          <th className="p-3.5 text-center text-[#FF3B30]">Tasks not done</th>
+                          <th className="p-3.5 text-center text-[var(--tt-green)]">Appr.</th>
+                          <th className="p-3.5 text-center text-[var(--tt-amber)]">Pend.</th>
+                          <th className="p-3.5 text-center text-[var(--tt-accent)]">Rej.</th>
+                          <th className="p-3.5 text-center text-[var(--tt-text-muted)]">Missed</th>
+                          <th className="p-3.5 text-center text-[var(--tt-accent)]">Tasks not done</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#2F353D]">
+                      <tbody className="divide-y divide-[var(--tt-border-subtle)]">
                         {filteredLeaderboard.map((row, idx) => {
                           const initial = (row.teammate.name || row.teammate.email || '?')
                             .charAt(0)
                             .toUpperCase();
 
                           return (
-                            <tr key={row.teammate.id} className="hover:bg-[#252A31]/40 transition-colors">
+                            <tr key={row.teammate.id} className="hover:bg-[var(--tt-surface)]/40 transition-colors">
                               {/* Large Serif Rank */}
-                              <td className="p-3.5 text-center font-serif text-xl sm:text-2xl font-light text-[#D9DEE5]">
+                              <td className="p-3.5 text-center font-serif text-xl sm:text-2xl font-light text-[var(--tt-text)]">
                                 <span className="flex items-center justify-center gap-1.5">
                                   #{idx + 1}
                                   {idx === 0 && (
-                                    <span className="w-2 h-2 rounded-full bg-[#FF3B30] shadow-[0_0_6px_#FF3B30]" />
+                                    <span className="w-2 h-2 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)]" />
                                   )}
                                 </span>
                               </td>
 
                               <td className="p-3.5">
                                 <div className="flex items-center gap-3">
-                                  <div className="w-8 h-8 rounded-full bg-[#252A31] border border-[#2F353D] flex items-center justify-center font-medium text-xs text-[#D9DEE5]">
+                                  <div className="w-8 h-8 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] flex items-center justify-center font-medium text-xs text-[var(--tt-text)]">
                                     {initial}
                                   </div>
                                   <div>
-                                    <span className="font-medium text-sm text-[#D9DEE5] block">
+                                    <span className="font-medium text-sm text-[var(--tt-text)] block">
                                       {row.teammate.name || 'Unnamed teammate'}
                                     </span>
-                                    <span className="text-[11px] text-[#9AA3AE] font-mono">
+                                    <span className="text-[11px] text-[var(--tt-text-muted)] font-mono">
                                       {row.teammate.email || '—'}
                                     </span>
                                   </div>
@@ -485,10 +495,10 @@ function ReportsContent() {
                               <td className="p-3.5">
                                 <div className="space-y-1.5">
                                   <div className="flex justify-between text-[11px]">
-                                    <span className="font-medium text-[#D9DEE5]">
+                                    <span className="font-medium text-[var(--tt-text)]">
                                       {row.completionPercent}%
                                     </span>
-                                    <span className="text-[#9AA3AE]">
+                                    <span className="text-[var(--tt-text-muted)]">
                                       {row.overallApproved} / {row.totalDaysElapsed} d
                                     </span>
                                   </div>
@@ -497,29 +507,29 @@ function ReportsContent() {
                               </td>
 
                               <td className="p-3.5 text-center">
-                                <span className="font-serif text-lg font-light text-[#D9DEE5]">
+                                <span className="font-serif text-lg font-light text-[var(--tt-text)]">
                                   {row.streak}
                                 </span>
-                                <span className="text-[10px] text-[#9AA3AE] block">days</span>
+                                <span className="text-[10px] text-[var(--tt-text-muted)] block">days</span>
                               </td>
 
-                              <td className="p-3.5 text-center font-medium text-[#34C759]">
+                              <td className="p-3.5 text-center font-medium text-[var(--tt-green)]">
                                 {row.monthApproved}
                               </td>
 
-                              <td className="p-3.5 text-center font-medium text-[#FFB020]">
+                              <td className="p-3.5 text-center font-medium text-[var(--tt-amber)]">
                                 {row.monthPending}
                               </td>
 
-                              <td className="p-3.5 text-center font-medium text-[#FF3B30]">
+                              <td className="p-3.5 text-center font-medium text-[var(--tt-accent)]">
                                 {row.monthRejected}
                               </td>
 
-                              <td className="p-3.5 text-center text-[#9AA3AE]">
+                              <td className="p-3.5 text-center text-[var(--tt-text-muted)]">
                                 {row.monthMissed}
                               </td>
 
-                              <td className="p-3.5 text-center font-medium text-[#FF3B30]">
+                              <td className="p-3.5 text-center font-medium text-[var(--tt-accent)]">
                                 {row.monthTasksNotDone}
                               </td>
                             </tr>
@@ -529,7 +539,7 @@ function ReportsContent() {
                     </table>
                   </div>
 
-                  {/* Mobile Stacked Dark Cards */}
+                  {/* Mobile Stacked Cards */}
                   <div className="md:hidden space-y-4">
                     {filteredLeaderboard.map((row, idx) => {
                       const initial = (row.teammate.name || row.teammate.email || '?')
@@ -539,44 +549,44 @@ function ReportsContent() {
                       return (
                         <div
                           key={row.teammate.id}
-                          className="p-5 rounded-xl bg-[#252A31] border border-[#2F353D] space-y-3.5 shadow-sm"
+                          className="p-5 rounded-xl bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] space-y-3.5 shadow-sm"
                         >
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-3">
-                              <span className="font-serif text-2xl font-light text-[#D9DEE5] flex items-center gap-1">
+                              <span className="font-serif text-2xl font-light text-[var(--tt-text)] flex items-center gap-1">
                                 #{idx + 1}
                                 {idx === 0 && (
-                                  <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B30] shadow-[0_0_6px_#FF3B30]" />
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)]" />
                                 )}
                               </span>
-                              <div className="w-8 h-8 rounded-full bg-[#1C1F24] border border-[#2F353D] flex items-center justify-center font-medium text-xs text-[#D9DEE5]">
+                              <div className="w-8 h-8 rounded-full bg-[var(--tt-card)] border border-[var(--tt-border-subtle)] flex items-center justify-center font-medium text-xs text-[var(--tt-text)]">
                                 {initial}
                               </div>
                               <div>
-                                <span className="font-medium text-sm text-[#D9DEE5] block leading-tight">
+                                <span className="font-medium text-sm text-[var(--tt-text)] block leading-tight">
                                   {row.teammate.name || 'Unnamed teammate'}
                                 </span>
-                                <span className="text-[10px] text-[#9AA3AE] font-mono">
+                                <span className="text-[10px] text-[var(--tt-text-muted)] font-mono">
                                   {row.teammate.email}
                                 </span>
                               </div>
                             </div>
 
                             <div className="text-right">
-                              <span className="font-serif text-lg font-light text-[#D9DEE5] block leading-none">
+                              <span className="font-serif text-lg font-light text-[var(--tt-text)] block leading-none">
                                 {row.streak} d
                               </span>
-                              <span className="text-[10px] text-[#9AA3AE]">streak</span>
+                              <span className="text-[10px] text-[var(--tt-text-muted)]">streak</span>
                             </div>
                           </div>
 
                           {/* Progress Bar */}
                           <div className="space-y-1">
                             <div className="flex justify-between text-xs">
-                              <span className="font-medium text-[#D9DEE5]">
+                              <span className="font-medium text-[var(--tt-text)]">
                                 Overall: {row.completionPercent}%
                               </span>
-                              <span className="text-[#9AA3AE]">
+                              <span className="text-[var(--tt-text-muted)]">
                                 {row.overallApproved} / {row.totalDaysElapsed} days
                               </span>
                             </div>
@@ -584,26 +594,26 @@ function ReportsContent() {
                           </div>
 
                           {/* Month counts */}
-                          <div className="grid grid-cols-5 gap-2 pt-2 border-t border-[#2F353D] text-center text-xs">
+                          <div className="grid grid-cols-5 gap-2 pt-2 border-t border-[var(--tt-border-subtle)] text-center text-xs">
                             <div>
-                              <span className="text-[10px] text-[#9AA3AE] block">Appr.</span>
-                              <span className="font-medium text-[#34C759]">{row.monthApproved}</span>
+                              <span className="text-[10px] text-[var(--tt-text-muted)] block">Appr.</span>
+                              <span className="font-medium text-[var(--tt-green)]">{row.monthApproved}</span>
                             </div>
                             <div>
-                              <span className="text-[10px] text-[#9AA3AE] block">Pend.</span>
-                              <span className="font-medium text-[#FFB020]">{row.monthPending}</span>
+                              <span className="text-[10px] text-[var(--tt-text-muted)] block">Pend.</span>
+                              <span className="font-medium text-[var(--tt-amber)]">{row.monthPending}</span>
                             </div>
                             <div>
-                              <span className="text-[10px] text-[#9AA3AE] block">Rej.</span>
-                              <span className="font-medium text-[#FF3B30]">{row.monthRejected}</span>
+                              <span className="text-[10px] text-[var(--tt-text-muted)] block">Rej.</span>
+                              <span className="font-medium text-[var(--tt-accent)]">{row.monthRejected}</span>
                             </div>
                             <div>
-                              <span className="text-[10px] text-[#9AA3AE] block">Missed</span>
-                              <span className="font-medium text-[#9AA3AE]">{row.monthMissed}</span>
+                              <span className="text-[10px] text-[var(--tt-text-muted)] block">Missed</span>
+                              <span className="font-medium text-[var(--tt-text-muted)]">{row.monthMissed}</span>
                             </div>
                             <div>
-                              <span className="text-[10px] text-[#9AA3AE] block">Not done</span>
-                              <span className="font-medium text-[#FF3B30]">{row.monthTasksNotDone}</span>
+                              <span className="text-[10px] text-[var(--tt-text-muted)] block">Not done</span>
+                              <span className="font-medium text-[var(--tt-accent)]">{row.monthTasksNotDone}</span>
                             </div>
                           </div>
                         </div>

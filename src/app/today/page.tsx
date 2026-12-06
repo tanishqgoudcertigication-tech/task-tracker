@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
+import Link from 'next/link';
 import {
   ResponsiveContainer,
   BarChart,
@@ -21,28 +22,89 @@ import { Toast } from '@/components/ui/toast';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ProgressBar } from '@/components/ui/progress-bar';
+import { PhotoPicker } from '@/components/ui/photo-picker';
+import { PhotoLightbox } from '@/components/ui/photo-lightbox';
 import { useAuth } from '@/context/auth-context';
 import { supabase, Task, Submission, TaskStatusItem } from '@/lib/supabase';
+import { fetchSignedPhotoUrls, uploadTaskPhoto } from '@/lib/photos';
+import { getCachedValue, setCachedValue, invalidateCachePrefixes } from '@/lib/client-cache';
 import { getTodayIST, formatISTDisplayDate } from '@/lib/date';
+
+function buildSubmissionSnapshot(subs: Submission[], date: string) {
+  const todaySub = subs.find((s) => s.date === date) || null;
+  const choices: Record<string, 'done' | 'not_done'> = {};
+  const reasons: Record<string, string> = {};
+  const photoPaths: Record<string, string> = {};
+  const pathsToSign: string[] = [];
+
+  if (todaySub?.task_status && Array.isArray(todaySub.task_status)) {
+    todaySub.task_status.forEach((item: TaskStatusItem) => {
+      choices[item.task_id] = item.done ? 'done' : 'not_done';
+      if (item.reason) {
+        reasons[item.task_id] = item.reason;
+      }
+      if (item.photo_path) {
+        photoPaths[item.task_id] = item.photo_path;
+        pathsToSign.push(item.photo_path);
+      }
+    });
+  }
+
+  return { todaySub, choices, reasons, photoPaths, pathsToSign };
+}
 
 function TodayContent() {
   const { user, profile } = useAuth();
 
   const [todayDate] = useState(() => getTodayIST());
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [tasksLoading, setTasksLoading] = useState(true);
+  const [initialTodayCache] = useState(() => {
+    if (!user?.id) return null;
+    const today = getTodayIST();
+    return getCachedValue<{ tasks: Task[]; submissions: Submission[] }>(
+      `${user.id}:today:${today}`
+    );
+  });
+  const [initialSubSnap] = useState(() =>
+    initialTodayCache
+      ? buildSubmissionSnapshot(initialTodayCache.submissions, getTodayIST())
+      : null
+  );
+
+  const [tasks, setTasks] = useState<Task[]>(() => initialTodayCache?.tasks ?? []);
+  const [tasksLoading, setTasksLoading] = useState(() => !initialTodayCache);
   const [tasksError, setTasksError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Interactive task choices ('done' | 'not_done') & reasons for not_done
-  const [taskChoices, setTaskChoices] = useState<Record<string, 'done' | 'not_done'>>({});
-  const [taskReasons, setTaskReasons] = useState<Record<string, string>>({});
+  const [taskChoices, setTaskChoices] = useState<Record<string, 'done' | 'not_done'>>(
+    () => initialSubSnap?.choices ?? {}
+  );
+  const [taskReasons, setTaskReasons] = useState<Record<string, string>>(
+    () => initialSubSnap?.reasons ?? {}
+  );
   const [touchedReasons, setTouchedReasons] = useState<Record<string, boolean>>({});
 
+  // Completion photos per task
+  const [completedPhotoFiles, setCompletedPhotoFiles] = useState<Record<string, File>>({});
+  const [completedPhotoPreviews, setCompletedPhotoPreviews] = useState<Record<string, string>>({});
+  const [existingCompletedPhotoPaths, setExistingCompletedPhotoPaths] = useState<Record<string, string>>(
+    () => initialSubSnap?.photoPaths ?? {}
+  );
+  const [signedCompletedUrls, setSignedCompletedUrls] = useState<Record<string, string>>({});
+  const [lightboxPhoto, setLightboxPhoto] = useState<{
+    title: string;
+    subtitle?: string | null;
+    url: string | null;
+  } | null>(null);
+
   // Submission state
-  const [submission, setSubmission] = useState<Submission | null>(null);
-  const [allUserSubmissions, setAllUserSubmissions] = useState<Submission[]>([]);
-  const [submissionLoading, setSubmissionLoading] = useState(true);
+  const [submission, setSubmission] = useState<Submission | null>(
+    () => initialSubSnap?.todaySub ?? null
+  );
+  const [allUserSubmissions, setAllUserSubmissions] = useState<Submission[]>(
+    () => initialTodayCache?.submissions ?? []
+  );
+  const [submissionLoading, setSubmissionLoading] = useState(() => !initialTodayCache);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
 
   // Submitting state
@@ -55,76 +117,105 @@ function TodayContent() {
 
   useEffect(() => {
     let ignore = false;
+    const currentUserId = user?.id;
+    if (!currentUserId) return;
+
+    const applySubmissionsSnapshot = (subs: Submission[]) => {
+      setAllUserSubmissions(subs);
+      const snap = buildSubmissionSnapshot(subs, todayDate);
+      setSubmission(snap.todaySub);
+      setSubmissionError(null);
+
+      if (snap.todaySub?.task_status && Array.isArray(snap.todaySub.task_status)) {
+        setTaskChoices(snap.choices);
+        setTaskReasons(snap.reasons);
+        setExistingCompletedPhotoPaths(snap.photoPaths);
+      }
+
+      return snap.pathsToSign;
+    };
+
+    const cacheKey = `${currentUserId}:today:${todayDate}`;
 
     async function loadData() {
-      if (!user) return;
+      const token = (await supabase.auth.getSession()).data.session?.access_token;
 
-      // 1. Fetch tasks for today: date = today (IST) and (assigned_to is null or assigned_to = user.id)
-      try {
-        const { data, error } = await supabase
-          .from('tasks')
-          .select('*')
-          .eq('date', todayDate)
-          .or(`assigned_to.is.null,assigned_to.eq.${user.id}`)
-          .order('id', { ascending: true });
-
-        if (!ignore) {
-          if (error) {
-            setTasksError(error.message);
-          } else {
-            setTasks(data || []);
-            setTasksError(null);
+      const tasksPromise: Promise<{ tasks: Task[]; error: string | null }> = (async () => {
+        try {
+          if (token) {
+            const res = await fetch(`/api/tasks?date=${encodeURIComponent(todayDate)}`, {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(body.error || 'Failed to load tasks.');
+            const relevant = ((body.tasks || []) as Task[]).filter(
+              (t) => !t.assigned_to || t.assigned_to === currentUserId
+            );
+            return { tasks: relevant, error: null };
           }
-          setTasksLoading(false);
+          const { data, error } = await supabase
+            .from('tasks')
+            .select('*')
+            .eq('date', todayDate)
+            .or(`assigned_to.is.null,assigned_to.eq.${currentUserId}`)
+            .order('id', { ascending: true });
+          if (error) throw error;
+          return { tasks: data || [], error: null };
+        } catch (err: unknown) {
+          return {
+            tasks: [],
+            error: err instanceof Error ? err.message : 'Failed to load tasks.',
+          };
         }
-      } catch (err: unknown) {
-        if (!ignore) {
-          const msg = err instanceof Error ? err.message : 'Failed to load tasks.';
-          setTasksError(msg);
-          setTasksLoading(false);
+      })();
+
+      const subsPromise: Promise<{ submissions: Submission[]; error: string | null }> = (async () => {
+        try {
+          const { data, error } = await supabase
+            .from('submissions')
+            .select('*')
+            .eq('user_id', currentUserId)
+            .order('date', { ascending: false });
+          if (error) throw error;
+          return { submissions: data || [], error: null };
+        } catch (err: unknown) {
+          return {
+            submissions: [],
+            error: err instanceof Error ? err.message : 'Failed to load submission.',
+          };
+        }
+      })();
+
+      const [tasksOutcome, subsOutcome] = await Promise.all([tasksPromise, subsPromise]);
+      if (ignore) return;
+
+      if (tasksOutcome.error) {
+        setTasksError(tasksOutcome.error);
+      } else {
+        setTasks(tasksOutcome.tasks);
+        setTasksError(null);
+      }
+      setTasksLoading(false);
+
+      if (subsOutcome.error) {
+        setSubmissionError(subsOutcome.error);
+      } else {
+        const pathsToSign = applySubmissionsSnapshot(subsOutcome.submissions);
+        if (!tasksOutcome.error) {
+          setCachedValue(cacheKey, {
+            tasks: tasksOutcome.tasks,
+            submissions: subsOutcome.submissions,
+          });
+        }
+        if (pathsToSign.length > 0 && token) {
+          fetchSignedPhotoUrls(pathsToSign, token).then((urls) => {
+            if (!ignore) setSignedCompletedUrls(urls);
+          });
+        } else if (pathsToSign.length === 0) {
+          setSignedCompletedUrls({});
         }
       }
-
-      // 2. Fetch user's submissions (all for streak & charts, plus today's)
-      try {
-        const { data, error } = await supabase
-          .from('submissions')
-          .select('*')
-          .eq('user_id', user.id)
-          .order('date', { ascending: false });
-
-        if (!ignore) {
-          if (error) {
-            setSubmissionError(error.message);
-          } else {
-            setAllUserSubmissions(data || []);
-            const todaySub = (data || []).find((s) => s.date === todayDate) || null;
-            setSubmission(todaySub);
-            setSubmissionError(null);
-
-            // Prepopulate choices & reasons if today's submission exists
-            if (todaySub?.task_status && Array.isArray(todaySub.task_status)) {
-              const initialChoices: Record<string, 'done' | 'not_done'> = {};
-              const initialReasons: Record<string, string> = {};
-              todaySub.task_status.forEach((item: TaskStatusItem) => {
-                initialChoices[item.task_id] = item.done ? 'done' : 'not_done';
-                if (item.reason) {
-                  initialReasons[item.task_id] = item.reason;
-                }
-              });
-              setTaskChoices(initialChoices);
-              setTaskReasons(initialReasons);
-            }
-          }
-          setSubmissionLoading(false);
-        }
-      } catch (err: unknown) {
-        if (!ignore) {
-          const msg = err instanceof Error ? err.message : 'Failed to load submission.';
-          setSubmissionError(msg);
-          setSubmissionLoading(false);
-        }
-      }
+      setSubmissionLoading(false);
     }
 
     loadData();
@@ -187,17 +278,40 @@ function TodayContent() {
     setSubmitError(null);
     setSubmitSuccess(null);
 
-    const taskStatusPayload: TaskStatusItem[] = tasks.map((t) => {
-      const isDone = taskChoices[t.id] === 'done';
-      return {
-        task_id: t.id,
-        title: t.title,
-        done: isDone,
-        reason: !isDone ? (taskReasons[t.id] || '').trim() : undefined,
-      };
-    });
-
     try {
+      const token = (await supabase.auth.getSession()).data.session?.access_token;
+
+      // Upload any newly attached per-task completion photos
+      const uploadedPaths: Record<string, string> = {};
+      for (const task of tasks) {
+        if (taskChoices[task.id] !== 'done') continue;
+        const pendingFile = completedPhotoFiles[task.id];
+        if (pendingFile) {
+          if (!token) {
+            throw new Error('Session expired. Please sign in again to upload photos.');
+          }
+          const result = await uploadTaskPhoto(pendingFile, 'completed', token, task.id);
+          uploadedPaths[task.id] = result.path;
+        }
+      }
+
+      const taskStatusPayload: TaskStatusItem[] = tasks.map((t) => {
+        const isDone = taskChoices[t.id] === 'done';
+        const resolvedPhotoPath = isDone
+          ? uploadedPaths[t.id] || existingCompletedPhotoPaths[t.id] || undefined
+          : undefined;
+        return {
+          task_id: t.id,
+          title: t.title,
+          done: isDone,
+          reason: !isDone ? (taskReasons[t.id] || '').trim() : undefined,
+          ...(resolvedPhotoPath ? { photo_path: resolvedPhotoPath } : {}),
+        };
+      });
+
+      const primaryPhotoPath =
+        taskStatusPayload.find((item) => item.done && item.photo_path)?.photo_path || null;
+
       if (submission && submission.status === 'rejected') {
         // Update existing rejected row to 'pending'
         const { error: updateError } = await supabase
@@ -205,6 +319,7 @@ function TodayContent() {
           .update({
             status: 'pending',
             task_status: taskStatusPayload,
+            photo_path: primaryPhotoPath,
           })
           .eq('id', submission.id);
 
@@ -218,11 +333,16 @@ function TodayContent() {
             date: todayDate,
             status: 'pending',
             task_status: taskStatusPayload,
+            photo_path: primaryPhotoPath,
           });
 
         if (insertError) throw insertError;
       }
 
+      Object.values(completedPhotoPreviews).forEach((url) => URL.revokeObjectURL(url));
+      setCompletedPhotoFiles({});
+      setCompletedPhotoPreviews({});
+      invalidateCachePrefixes(['today:', 'calendar:', 'admin:', 'reports:', 'notifications:', 'tasks-progress:']);
       setSubmitSuccess('Daily tasks submitted successfully!');
       setRefreshKey((k) => k + 1);
     } catch (err: unknown) {
@@ -322,8 +442,8 @@ function TodayContent() {
 
   const ringData = useMemo(() => {
     return [
-      { name: 'Approved', value: completionRate, color: '#34C759' },
-      { name: 'Remaining', value: 100 - completionRate, color: '#252A31' },
+      { name: 'Approved', value: completionRate, color: 'var(--tt-green)' },
+      { name: 'Remaining', value: 100 - completionRate, color: 'var(--tt-surface)' },
     ];
   }, [completionRate]);
 
@@ -361,23 +481,35 @@ function TodayContent() {
         <div className="lg:col-span-7 space-y-6">
           <Card stagger={1} className="space-y-6">
             {/* Greeting & Date Header */}
-            <div className="space-y-1 pb-4 border-b border-[#2F353D]">
-              <span className="text-[10px] sm:text-[11px] tracking-[0.25em] font-semibold text-[#9AA3AE] uppercase block">
-                {formatISTDisplayDate(todayDate)}
-              </span>
-              <h1 className="font-serif text-3xl sm:text-4xl font-light text-[#D9DEE5] tracking-tight">
-                Good morning, {firstName}
-              </h1>
-              <p className="text-xs text-[#9AA3AE]">
-                Check off your tasks, provide reasons for any incomplete items, and keep your streak unbroken.
-              </p>
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-[var(--tt-border-subtle)]">
+              <div className="space-y-1">
+                <span className="text-[10px] sm:text-[11px] tracking-[0.25em] font-semibold text-[var(--tt-text-muted)] uppercase block">
+                  {formatISTDisplayDate(todayDate)}
+                </span>
+                <h1 className="font-serif text-3xl sm:text-4xl font-light text-[var(--tt-text)] tracking-tight">
+                  Good morning, {firstName}
+                </h1>
+                <p className="text-xs text-[var(--tt-text-muted)]">
+                  Check off your tasks, attach optional completion photos, and keep your streak unbroken.
+                </p>
+              </div>
+
+              <Link
+                href="/assign"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] hover:border-[var(--tt-accent)] text-xs font-medium text-[var(--tt-text)] transition-colors shrink-0"
+              >
+                <svg aria-hidden="true" className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" d="M12 4.5v15m7.5-7.5h-15" />
+                </svg>
+                <span>Assign Task</span>
+              </Link>
             </div>
 
             {/* Status Banner when submitted */}
             {submission && (
               <div className="space-y-2">
-                <div className="flex items-center justify-between pb-2 border-b border-[#2F353D]">
-                  <span className="text-xs font-medium text-[#9AA3AE]">Today&apos;s Submission</span>
+                <div className="flex items-center justify-between pb-2 border-b border-[var(--tt-border-subtle)]">
+                  <span className="text-xs font-medium text-[var(--tt-text-muted)]">Today&apos;s Submission</span>
                   <Badge status={submission.status} />
                 </div>
 
@@ -405,15 +537,15 @@ function TodayContent() {
             {/* Checklist Header */}
             <div className="flex items-center justify-between">
               <div>
-                <span className="text-[10px] tracking-[0.2em] font-semibold text-[#9AA3AE] uppercase block mb-0.5">
+                <span className="text-[10px] tracking-[0.2em] font-semibold text-[var(--tt-text-muted)] uppercase block mb-0.5">
                   CHECKLIST
                 </span>
-                <h2 className="font-serif text-xl font-light text-[#D9DEE5]">
+                <h2 className="font-serif text-xl font-light text-[var(--tt-text)]">
                   Today&apos;s Shift Tasks
                 </h2>
               </div>
               {tasks.length > 0 && (
-                <span className="text-xs text-[#9AA3AE] font-medium px-3 py-1 rounded-full bg-[#252A31] border border-[#2F353D]">
+                <span className="text-xs text-[var(--tt-text-muted)] font-medium px-3 py-1 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)]">
                   {doneCount} of {tasks.length} done
                 </span>
               )}
@@ -443,46 +575,115 @@ function TodayContent() {
                   {filteredTasks.map((task) => {
                     const isTaskDone = taskChoices[task.id] === 'done';
                     const reason = taskReasons[task.id] || '';
+                    const completedPath = existingCompletedPhotoPaths[task.id];
+                    const completedUrl = completedPath ? signedCompletedUrls[completedPath] : null;
 
                     return (
                       <li
                         key={task.id}
-                        className="p-3.5 rounded-xl bg-[#252A31] border border-[#2F353D] space-y-2"
+                        className="p-3.5 rounded-xl bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] space-y-2.5"
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-start gap-3">
                             <span
                               className={`w-5 h-5 min-w-5 min-h-5 rounded-full flex items-center justify-center text-xs mt-0.5 ${
                                 isTaskDone
-                                  ? 'bg-[#34C759]/20 text-[#34C759] border border-[#34C759]/40'
-                                  : 'bg-[#FF3B30]/20 text-[#FF3B30] border border-[#FF3B30]/40'
+                                  ? 'bg-[#34C759]/20 text-[var(--tt-green)] border border-[#34C759]/40'
+                                  : 'bg-[#FF3B30]/20 text-[var(--tt-accent)] border border-[#FF3B30]/40'
                               }`}
                             >
                               {isTaskDone ? '✓' : '✕'}
                             </span>
-                            <span
-                              className={`text-sm ${
-                                isTaskDone ? 'text-[#D9DEE5]' : 'text-[#D9DEE5] font-medium'
-                              }`}
-                            >
-                              {task.title}
-                            </span>
+                            <div>
+                              <span
+                                className={`text-sm block ${
+                                  isTaskDone ? 'text-[var(--tt-text)]' : 'text-[var(--tt-text)] font-medium'
+                                }`}
+                              >
+                                {task.title}
+                              </span>
+                              {task.assigned_by_name && (
+                                <span className="text-[11px] text-[var(--tt-text-muted)]">
+                                  Assigned by {task.assigned_by_name}
+                                </span>
+                              )}
+                            </div>
                           </div>
                           <span
                             className={`text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
                               isTaskDone
-                                ? 'bg-[#34C759]/15 text-[#34C759] border border-[#34C759]/30'
-                                : 'bg-[#FF3B30]/15 text-[#FF3B30] border border-[#FF3B30]/30'
+                                ? 'bg-[#34C759]/15 text-[var(--tt-green)] border border-[#34C759]/30'
+                                : 'bg-[#FF3B30]/15 text-[var(--tt-accent)] border border-[#FF3B30]/30'
                             }`}
                           >
                             {isTaskDone ? 'Done' : 'Not done'}
                           </span>
                         </div>
 
+                        {(task.photo_url || completedUrl) && (
+                          <div className="pl-8 flex flex-wrap items-center gap-3">
+                            {task.photo_url && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxPhoto({
+                                    title: `${task.title} — Reference Photo`,
+                                    subtitle: task.assigned_by_name
+                                      ? `Assigned by ${task.assigned_by_name}`
+                                      : 'Task assignment reference photo',
+                                    url: task.photo_url ?? null,
+                                  })
+                                }
+                                className="inline-flex items-center gap-2 p-1.5 pr-2.5 rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] hover:border-[var(--tt-accent)] transition-colors cursor-pointer"
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={task.photo_url}
+                                  alt={`Assigned photo for ${task.title}`}
+                                  width={32}
+                                  height={32}
+                                  loading="lazy"
+                                  className="w-8 h-8 rounded object-cover"
+                                />
+                                <span className="text-[11px] font-medium text-[var(--tt-text)]">
+                                  Assigned photo
+                                </span>
+                              </button>
+                            )}
+
+                            {completedUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxPhoto({
+                                    title: `${task.title} — Completion Photo`,
+                                    subtitle: 'Submitted task completion proof',
+                                    url: completedUrl,
+                                  })
+                                }
+                                className="inline-flex items-center gap-2 p-1.5 pr-2.5 rounded-lg border border-[#34C759]/40 bg-[var(--tt-card)] hover:border-[#34C759] transition-colors cursor-pointer"
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={completedUrl}
+                                  alt={`Completion photo for ${task.title}`}
+                                  width={32}
+                                  height={32}
+                                  loading="lazy"
+                                  className="w-8 h-8 rounded object-cover"
+                                />
+                                <span className="text-[11px] font-medium text-[var(--tt-green)]">
+                                  Completion photo
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+
                         {!isTaskDone && reason && (
                           <div className="pl-8 pt-1">
-                            <div className="p-2.5 rounded-lg bg-[#1C1F24] border-l-2 border-[#FF3B30] text-xs text-[#9AA3AE] italic">
-                              <span className="not-italic font-semibold text-[11px] text-[#D9DEE5] block mb-0.5">
+                            <div className="p-2.5 rounded-lg bg-[var(--tt-card)] border-l-2 border-[var(--tt-accent)] text-xs text-[var(--tt-text-muted)] italic">
+                              <span className="not-italic font-semibold text-[11px] text-[var(--tt-text)] block mb-0.5">
                                 Reason provided:
                               </span>
                               &ldquo;{reason}&rdquo;
@@ -494,7 +695,7 @@ function TodayContent() {
                   })}
                 </ul>
 
-                <p className="text-center text-xs text-[#9AA3AE] pt-3">
+                <p className="text-center text-xs text-[var(--tt-text-muted)] pt-3">
                   {submission?.status === 'approved'
                     ? 'All tasks have been verified by your admin.'
                     : 'Submission is locked while under admin review.'}
@@ -520,23 +721,58 @@ function TodayContent() {
                     return (
                       <li
                         key={task.id}
-                        className="p-3.5 rounded-xl bg-[#252A31] border border-[#2F353D] space-y-3 transition-colors"
+                        className="p-3.5 rounded-xl bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] space-y-3 transition-colors"
                       >
                         {/* Task Title & Choices */}
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <span className="text-sm font-medium text-[#D9DEE5] leading-snug">
-                            {task.title}
-                          </span>
+                          <div className="space-y-1 min-w-0">
+                            <span className="text-sm font-medium text-[var(--tt-text)] leading-snug block">
+                              {task.title}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {task.assigned_by_name && (
+                                <span className="text-[11px] text-[var(--tt-text-muted)]">
+                                  Assigned by {task.assigned_by_name}
+                                </span>
+                              )}
+                              {task.photo_url && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxPhoto({
+                                      title: `${task.title} — Reference Photo`,
+                                      subtitle: task.assigned_by_name
+                                        ? `Assigned by ${task.assigned_by_name}`
+                                        : 'Task assignment reference photo',
+                                      url: task.photo_url ?? null,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] hover:border-[var(--tt-accent)] text-[11px] font-medium text-[var(--tt-text)] transition-colors cursor-pointer"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={task.photo_url}
+                                    alt={`Reference photo for ${task.title}`}
+                                    width={20}
+                                    height={20}
+                                    loading="lazy"
+                                    className="w-5 h-5 rounded object-cover"
+                                  />
+                                  <span>View assigned photo</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
 
                           {/* Done & Not done buttons with 44px min touch target */}
                           <div className="flex items-center gap-2 shrink-0">
                             <button
                               type="button"
                               onClick={() => handleSelectChoice(task.id, 'done')}
-                              className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-[#FF3B30] ${
+                              className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-[var(--tt-accent)] ${
                                 isDone
                                   ? 'bg-[#34C759] text-[#14171B] shadow-[0_0_8px_rgba(52,199,89,0.4)]'
-                                  : 'bg-[#1C1F24] text-[#9AA3AE] border border-[#2F353D] hover:border-[#34C759] hover:text-[#D9DEE5]'
+                                  : 'bg-[var(--tt-card)] text-[var(--tt-text-muted)] border border-[var(--tt-border)] hover:border-[#34C759] hover:text-[var(--tt-text)]'
                               }`}
                             >
                               <span className="text-sm">✓</span>
@@ -546,10 +782,10 @@ function TodayContent() {
                             <button
                               type="button"
                               onClick={() => handleSelectChoice(task.id, 'not_done')}
-                              className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-[#FF3B30] ${
+                              className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-[var(--tt-accent)] ${
                                 isNotDone
-                                  ? 'bg-[#FF3B30] text-white shadow-[0_0_8px_rgba(255,59,48,0.4)]'
-                                  : 'bg-[#1C1F24] text-[#9AA3AE] border border-[#2F353D] hover:border-[#FF3B30] hover:text-[#D9DEE5]'
+                                  ? 'bg-[var(--tt-accent)] text-white shadow-[0_0_8px_rgba(255,59,48,0.4)]'
+                                  : 'bg-[var(--tt-card)] text-[var(--tt-text-muted)] border border-[var(--tt-border)] hover:border-[var(--tt-accent)] hover:text-[var(--tt-text)]'
                               }`}
                             >
                               <span className="text-sm">✕</span>
@@ -558,24 +794,75 @@ function TodayContent() {
                           </div>
                         </div>
 
+                        {/* Optional completion photo when marked Done */}
+                        {isDone && (
+                          <div className="pt-2 border-t border-[var(--tt-border-subtle)]">
+                            <PhotoPicker
+                              compact
+                              label="Completion Photo (Optional)"
+                              previewUrl={
+                                completedPhotoPreviews[task.id] ||
+                                (existingCompletedPhotoPaths[task.id]
+                                  ? signedCompletedUrls[existingCompletedPhotoPaths[task.id]] || null
+                                  : null)
+                              }
+                              fileName={
+                                completedPhotoFiles[task.id]?.name ||
+                                (existingCompletedPhotoPaths[task.id]
+                                  ? 'Previously attached completion photo'
+                                  : null)
+                              }
+                              disabled={submitting}
+                              onSelect={(file, previewUrl) => {
+                                setCompletedPhotoPreviews((prev) => {
+                                  if (prev[task.id]) URL.revokeObjectURL(prev[task.id]);
+                                  return { ...prev, [task.id]: previewUrl };
+                                });
+                                setCompletedPhotoFiles((prev) => ({
+                                  ...prev,
+                                  [task.id]: file,
+                                }));
+                              }}
+                              onRemove={() => {
+                                setCompletedPhotoPreviews((prev) => {
+                                  if (prev[task.id]) URL.revokeObjectURL(prev[task.id]);
+                                  const next = { ...prev };
+                                  delete next[task.id];
+                                  return next;
+                                });
+                                setCompletedPhotoFiles((prev) => {
+                                  const next = { ...prev };
+                                  delete next[task.id];
+                                  return next;
+                                });
+                                setExistingCompletedPhotoPaths((prev) => {
+                                  const next = { ...prev };
+                                  delete next[task.id];
+                                  return next;
+                                });
+                              }}
+                            />
+                          </div>
+                        )}
+
                         {/* Required reason textarea if marked Not done */}
                         {isNotDone && (
-                          <div className="pt-2 border-t border-[#2F353D]/60 space-y-1.5">
+                          <div className="pt-2 border-t border-[var(--tt-border-subtle)] space-y-1.5">
                             <div className="flex items-center justify-between">
                               <label
                                 htmlFor={`reason-${task.id}`}
-                                className="block text-xs font-medium text-[#D9DEE5]"
+                                className="block text-xs font-medium text-[var(--tt-text)]"
                               >
                                 Why wasn&apos;t this completed?{' '}
-                                <span className="text-[#FF3B30]">*</span>
+                                <span className="text-[var(--tt-accent)]">*</span>
                               </label>
                               <span
                                 className={`text-[11px] ${
                                   trimmedReasonLen < 5
-                                    ? 'text-[#FF3B30]'
+                                    ? 'text-[var(--tt-accent)]'
                                     : trimmedReasonLen > 300
-                                    ? 'text-[#FF3B30]'
-                                    : 'text-[#9AA3AE]'
+                                    ? 'text-[var(--tt-accent)]'
+                                    : 'text-[var(--tt-text-muted)]'
                                 }`}
                               >
                                 {reason.length} / 300
@@ -589,15 +876,15 @@ function TodayContent() {
                               maxLength={300}
                               onChange={(e) => handleReasonChange(task.id, e.target.value)}
                               placeholder="Explain what prevented completion (minimum 5 characters)..."
-                              className={`w-full min-h-[72px] p-3 rounded-lg bg-[#1C1F24] border text-xs text-[#D9DEE5] placeholder-[#9AA3AE]/50 resize-y transition-colors focus:outline-hidden focus:ring-2 focus:ring-[#FF3B30] ${
-                                hasReasonError ? 'border-[#FF3B30]' : 'border-[#2F353D]'
+                              className={`w-full min-h-[72px] p-3 rounded-lg bg-[var(--tt-card)] border text-xs text-[var(--tt-text)] placeholder-[var(--tt-text-muted)]/60 resize-y transition-colors focus:outline-hidden focus:ring-2 focus:ring-[var(--tt-accent)] ${
+                                hasReasonError ? 'border-[var(--tt-accent)]' : 'border-[var(--tt-border)]'
                               }`}
                             />
 
                             {/* Inline error notice */}
                             {hasReasonError && (
-                              <p className="text-[11px] text-[#FF3B30] flex items-center gap-1">
-                                <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B30]" />
+                              <p className="text-[11px] text-[var(--tt-accent)] flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)]" />
                                 {trimmedReasonLen === 0
                                   ? 'A reason is required when a task is not done.'
                                   : trimmedReasonLen < 5
@@ -633,7 +920,7 @@ function TodayContent() {
                       : 'Submit Day'}
                   </Button>
                   {!isFormValid && (
-                    <p className="text-center text-[11px] text-[#9AA3AE] pt-2">
+                    <p className="text-center text-[11px] text-[var(--tt-text-muted)] pt-2">
                       Mark every task as Done or Not done and provide reasons (min 5 chars) for any
                       incomplete tasks to enable submission.
                     </p>
@@ -648,34 +935,34 @@ function TodayContent() {
         <div className="lg:col-span-5 space-y-6">
           {/* 1. Streak Card + Mini 14-Day Strip */}
           <Card stagger={2} className="space-y-4">
-            <div className="flex items-center justify-between border-b border-[#2F353D] pb-3">
-              <span className="text-[11px] font-medium tracking-wide text-[#9AA3AE] uppercase">
+            <div className="flex items-center justify-between border-b border-[var(--tt-border-subtle)] pb-3">
+              <span className="text-[11px] font-medium tracking-wide text-[var(--tt-text-muted)] uppercase">
                 Active Streak
               </span>
-              <div className="flex items-center gap-1.5 text-xs text-[#FF3B30]">
-                <span className="w-2 h-2 rounded-full bg-[#FF3B30] shadow-[0_0_8px_#FF3B30]" />
+              <div className="flex items-center gap-1.5 text-xs text-[var(--tt-accent)]">
+                <span className="w-2 h-2 rounded-full bg-[var(--tt-accent)] shadow-[0_0_8px_var(--tt-accent)]" />
                 <span className="font-semibold">Ongoing</span>
               </div>
             </div>
 
             <div className="flex items-baseline gap-2">
-              <span className="font-serif text-5xl sm:text-6xl font-light text-[#D9DEE5]">
+              <span className="font-serif text-5xl sm:text-6xl font-light text-[var(--tt-text)]">
                 {currentStreak}
               </span>
-              <span className="text-sm text-[#9AA3AE]">consecutive days</span>
+              <span className="text-sm text-[var(--tt-text-muted)]">consecutive days</span>
             </div>
 
             {/* Mini 14-Day Strip */}
             <div className="space-y-1.5 pt-2">
-              <span className="text-[10px] uppercase font-semibold text-[#9AA3AE] block">
+              <span className="text-[10px] uppercase font-semibold text-[var(--tt-text-muted)] block">
                 Last 14 Days
               </span>
               <div className="grid grid-cols-14 gap-1 sm:gap-1.5">
                 {mini14Days.map((d) => {
-                  let bg = 'bg-[#252A31] border border-[#2F353D]';
+                  let bg = 'bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)]';
                   if (d.status === 'approved') bg = 'bg-[#34C759] shadow-[0_0_4px_#34C759]';
                   else if (d.status === 'pending') bg = 'bg-[#FFB020] shadow-[0_0_4px_#FFB020]';
-                  else if (d.status === 'rejected') bg = 'bg-[#FF3B30] shadow-[0_0_4px_#FF3B30]';
+                  else if (d.status === 'rejected') bg = 'bg-[var(--tt-accent)] shadow-[0_0_4px_var(--tt-accent)]';
 
                   return (
                     <div
@@ -691,19 +978,19 @@ function TodayContent() {
 
           {/* 2. Completion % Ring */}
           <Card stagger={3} className="space-y-4">
-            <div className="flex items-center justify-between border-b border-[#2F353D] pb-3">
-              <span className="text-[11px] font-medium tracking-wide text-[#9AA3AE] uppercase">
+            <div className="flex items-center justify-between border-b border-[var(--tt-border-subtle)] pb-3">
+              <span className="text-[11px] font-medium tracking-wide text-[var(--tt-text-muted)] uppercase">
                 Completion Rate
               </span>
-              <span className="text-xs text-[#34C759] font-semibold">{totalApproved} approved</span>
+              <span className="text-xs text-[var(--tt-green)] font-semibold">{totalApproved} approved</span>
             </div>
 
             <div className="flex items-center justify-between gap-4 py-2">
               <div className="space-y-1">
-                <span className="font-serif text-4xl sm:text-5xl font-light text-[#D9DEE5] block">
+                <span className="font-serif text-4xl sm:text-5xl font-light text-[var(--tt-text)] block">
                   {completionRate}%
                 </span>
-                <span className="text-xs text-[#9AA3AE] block">
+                <span className="text-xs text-[var(--tt-text-muted)] block">
                   Overall verified shift completion
                 </span>
               </div>
@@ -723,12 +1010,12 @@ function TodayContent() {
                       dataKey="value"
                       stroke="none"
                     >
-                      <Cell fill="#34C759" />
-                      <Cell fill="#252A31" />
+                      <Cell fill="var(--tt-green)" />
+                      <Cell fill="var(--tt-surface)" />
                     </Pie>
                   </PieChart>
                 </ResponsiveContainer>
-                <span className="absolute font-semibold text-xs text-[#D9DEE5]">
+                <span className="absolute font-semibold text-xs text-[var(--tt-text)]">
                   {completionRate}%
                 </span>
               </div>
@@ -737,11 +1024,11 @@ function TodayContent() {
 
           {/* 3. "This Week" Bar Chart */}
           <Card stagger={3} className="space-y-4">
-            <div className="flex items-center justify-between border-b border-[#2F353D] pb-3">
-              <span className="text-[11px] font-medium tracking-wide text-[#9AA3AE] uppercase">
+            <div className="flex items-center justify-between border-b border-[var(--tt-border-subtle)] pb-3">
+              <span className="text-[11px] font-medium tracking-wide text-[var(--tt-text-muted)] uppercase">
                 This Week (Mon – Sun)
               </span>
-              <span className="text-xs text-[#9AA3AE]">Shift consistency</span>
+              <span className="text-xs text-[var(--tt-text-muted)]">Shift consistency</span>
             </div>
 
             <div className="h-36 w-full -ml-3">
@@ -749,13 +1036,13 @@ function TodayContent() {
                 <BarChart data={thisWeekData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                   <XAxis
                     dataKey="day"
-                    stroke="#9AA3AE"
+                    stroke="var(--tt-text-muted)"
                     fontSize={11}
                     tickLine={false}
-                    axisLine={{ stroke: '#2F353D' }}
+                    axisLine={{ stroke: 'var(--tt-border-subtle)' }}
                   />
                   <YAxis
-                    stroke="#9AA3AE"
+                    stroke="var(--tt-text-muted)"
                     fontSize={10}
                     tickLine={false}
                     axisLine={false}
@@ -765,22 +1052,29 @@ function TodayContent() {
                   />
                   <Tooltip
                     contentStyle={{
-                      backgroundColor: '#252A31',
-                      borderColor: '#2F353D',
+                      backgroundColor: 'var(--tt-card)',
+                      borderColor: 'var(--tt-border)',
                       borderRadius: '12px',
                       fontSize: '11px',
-                      color: '#D9DEE5',
+                      color: 'var(--tt-text)',
                     }}
                     formatter={(val, name) => [val === 1 ? 'Yes' : 'No', String(name)]}
                   />
-                  <Bar dataKey="approved" fill="#34C759" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                  <Bar dataKey="pending" fill="#FFB020" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                  <Bar dataKey="approved" fill="var(--tt-green)" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                  <Bar dataKey="pending" fill="var(--tt-amber)" radius={[4, 4, 0, 0]} maxBarSize={24} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </Card>
         </div>
       </div>
+      <PhotoLightbox
+        open={Boolean(lightboxPhoto)}
+        onClose={() => setLightboxPhoto(null)}
+        title={lightboxPhoto?.title || 'Task Photo'}
+        subtitle={lightboxPhoto?.subtitle}
+        imageUrl={lightboxPhoto?.url ?? null}
+      />
     </DashboardShell>
   );
 }

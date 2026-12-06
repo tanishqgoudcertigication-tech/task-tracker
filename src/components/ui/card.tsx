@@ -23,7 +23,7 @@ export function Card({
 
   return (
     <div
-      className={`bg-[#1C1F24] rounded-[18px] border border-[#2F353D] text-[#D9DEE5] p-5 sm:p-6 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.5)] hover:border-[#3E4550] hover:shadow-[0_10px_35px_-8px_rgba(0,0,0,0.7)] transition-all duration-200 relative ${animClass} ${className}`}
+      className={`bg-[var(--tt-card)] rounded-[18px] border border-[var(--tt-border-subtle)] text-[var(--tt-text)] p-5 sm:p-6 shadow-[var(--tt-shadow-card)] hover:border-[var(--tt-border-hover)] hover:shadow-[var(--tt-shadow-card-hover)] transition-all duration-200 relative ${animClass} ${className}`}
       {...props}
     >
       {children}

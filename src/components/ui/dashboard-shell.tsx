@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/context/auth-context';
 import { NotificationBellDropdown } from '@/components/ui/notifications-dropdown';
+import { ThemeSelector, ThemeToggle } from '@/components/ui/theme-toggle';
 
 interface DashboardShellProps {
   children: ReactNode;
@@ -18,12 +19,15 @@ interface DashboardShellProps {
 const ADMIN_NAV = [
   { label: 'Dashboard', href: '/admin' },
   { label: 'Tasks', href: '/admin/tasks' },
+  { label: 'Progress', href: '/progress' },
   { label: 'Team', href: '/admin/team' },
   { label: 'Reports', href: '/admin/reports' },
 ];
 
 const TEAMMATE_NAV = [
   { label: 'Today', href: '/today' },
+  { label: 'Assign', href: '/assign' },
+  { label: 'Progress', href: '/progress' },
   { label: 'Calendar', href: '/calendar' },
 ];
 
@@ -54,33 +58,34 @@ export function DashboardShell({
   };
 
   return (
-    <div className="min-h-screen bg-[#14171B] bg-[radial-gradient(ellipse_90%_50%_at_50%_-15%,rgba(55,62,72,0.3),rgba(20,23,27,1))] text-[#D9DEE5] flex flex-col p-3 sm:p-5 lg:p-7 selection:bg-[#FF3B30]/30 selection:text-white">
+    <div className="min-h-screen bg-[var(--tt-bg)] bg-[radial-gradient(ellipse_90%_50%_at_50%_-15%,var(--tt-bg-glow),var(--tt-bg))] text-[var(--tt-text)] flex flex-col p-3 sm:p-5 lg:p-7 selection:bg-[#FF3B30]/30 selection:text-[var(--tt-text-strong)] transition-colors duration-200">
       {/* Top bar inside a sleek rounded container */}
-      <header className="w-full max-w-7xl mx-auto bg-[#1C1F24] border border-[#2F353D] rounded-2xl sm:rounded-full px-4 sm:px-6 py-2.5 shadow-xl flex flex-col md:flex-row items-center justify-between gap-3 sticky top-3 sm:top-5 z-40 backdrop-blur-md">
+      <header className="w-full max-w-7xl mx-auto bg-[var(--tt-card)] border border-[var(--tt-border-subtle)] rounded-2xl sm:rounded-full px-4 sm:px-6 py-2.5 shadow-[var(--tt-shadow-card)] flex flex-col md:flex-row items-center justify-between gap-3 sticky top-3 sm:top-5 z-40 backdrop-blur-md">
         {/* Left: Logo mark with app name */}
         <div className="flex items-center justify-between w-full md:w-auto gap-4">
           <Link
             href={isAdmin ? '/admin' : '/today'}
             className="flex items-center gap-2.5 group"
           >
-            <div className="w-8 h-8 rounded-full bg-[#252A31] border border-[#2F353D] flex items-center justify-center font-bold text-xs text-[#D9DEE5] group-hover:border-[#FF3B30] transition-colors relative">
-              <span className="text-[#FF3B30]">T</span>
+            <div className="w-8 h-8 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border)] flex items-center justify-center font-bold text-xs text-[var(--tt-text)] group-hover:border-[var(--tt-accent)] transition-colors relative">
+              <span className="text-[var(--tt-accent)]">T</span>
               <span>T</span>
-              <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B30] absolute -top-0.5 -right-0.5 shadow-[0_0_6px_#FF3B30]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] absolute -top-0.5 -right-0.5 shadow-[0_0_6px_var(--tt-accent)]" />
             </div>
-            <span className="font-medium text-sm tracking-tight text-[#D9DEE5] group-hover:text-white transition-colors">
+            <span className="font-medium text-sm tracking-tight text-[var(--tt-text)] group-hover:text-[var(--tt-text-strong)] transition-colors">
               Task Tracker
             </span>
           </Link>
 
-          {/* Mobile bell & avatar on right of logo row */}
+          {/* Mobile theme toggle, bell & avatar on right of logo row */}
           <div className="flex items-center gap-2 md:hidden">
+            <ThemeToggle />
             <NotificationBellDropdown />
             <button
               type="button"
               onClick={handleLogout}
               disabled={loggingOut}
-              className="w-8 h-8 rounded-full bg-[#252A31] border border-[#2F353D] text-xs font-semibold text-[#D9DEE5]"
+              className="w-8 h-8 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border)] text-xs font-semibold text-[var(--tt-text)]"
             >
               {loggingOut ? '...' : initial}
             </button>
@@ -104,12 +109,12 @@ export function DashboardShell({
                 href={item.href}
                 className={`flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-medium transition-all duration-150 whitespace-nowrap select-none ${
                   isActive
-                    ? 'bg-[#2F353D] text-white shadow-xs'
-                    : 'text-[#9AA3AE] hover:text-[#D9DEE5] hover:bg-[#252A31]'
+                    ? 'bg-[var(--tt-pill-active-bg)] text-[var(--tt-pill-active-text)] shadow-xs'
+                    : 'text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] hover:bg-[var(--tt-surface)]'
                 }`}
               >
                 {isActive && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B30] shadow-[0_0_6px_#FF3B30]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)]" />
                 )}
                 <span>{item.label}</span>
               </Link>
@@ -117,12 +122,12 @@ export function DashboardShell({
           })}
         </nav>
 
-        {/* Right: Rounded search input, notification bell with red badge, and circular avatar */}
+        {/* Right: Rounded search input, theme toggle, notification bell, and circular avatar */}
         <div className="hidden md:flex items-center gap-3">
           {/* Search Input */}
           <div className="relative">
             <svg
-              className="w-3.5 h-3.5 text-[#9AA3AE] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-3.5 h-3.5 text-[var(--tt-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
               fill="none"
               stroke="currentColor"
               viewBox="0 0 24 24"
@@ -139,41 +144,45 @@ export function DashboardShell({
               placeholder={searchPlaceholder}
               value={searchValue || ''}
               onChange={(e) => onSearchChange?.(e.target.value)}
-              className="bg-[#252A31] border border-[#2F353D] rounded-full pl-8 pr-3 py-1.5 text-xs text-[#D9DEE5] placeholder-[#9AA3AE]/60 w-44 lg:w-56 focus:border-[#FF3B30] focus:ring-1 focus:ring-[#FF3B30] focus:outline-none transition-all"
+              className="bg-[var(--tt-surface)] border border-[var(--tt-border)] rounded-full pl-8 pr-3 py-1.5 text-xs text-[var(--tt-text)] placeholder-[var(--tt-text-muted)]/60 w-44 lg:w-56 focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all"
             />
           </div>
+
+          {/* Theme Switcher Button */}
+          <ThemeToggle />
 
           {/* Notification Bell with red badge & dropdown */}
           <NotificationBellDropdown />
 
-          {/* Circular avatar menu with logout */}
+          {/* Circular avatar menu with theme selector & logout */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setShowUserMenu(!showUserMenu)}
               aria-label="Open user menu"
-              className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full bg-[#252A31] border border-[#2F353D] hover:border-[#3E4550] transition-all cursor-pointer"
+              className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border)] hover:border-[var(--tt-border-hover)] transition-all cursor-pointer"
             >
-              <div className="w-6 h-6 rounded-full bg-[#1C1F24] border border-[#3E4550] flex items-center justify-center text-[10px] font-bold text-[#D9DEE5]">
+              <div className="w-6 h-6 rounded-full bg-[var(--tt-card)] border border-[var(--tt-border)] flex items-center justify-center text-[10px] font-bold text-[var(--tt-text)]">
                 {initial}
               </div>
-              <span className="text-xs font-medium text-[#D9DEE5] max-w-[100px] truncate">
+              <span className="text-xs font-medium text-[var(--tt-text)] max-w-[100px] truncate">
                 {displayName}
               </span>
             </button>
 
             {/* Dropdown Menu */}
             {showUserMenu && (
-              <div className="absolute right-0 mt-2 w-48 bg-[#1C1F24] border border-[#2F353D] rounded-xl shadow-2xl p-2 z-50 animate-in fade-in zoom-in-95">
-                <div className="px-3 py-2 border-b border-[#2F353D] mb-1">
-                  <p className="text-xs font-semibold text-[#D9DEE5] truncate">{displayName}</p>
-                  <p className="text-[10px] text-[#9AA3AE] capitalize">{profile?.role || 'User'}</p>
+              <div className="absolute right-0 mt-2 w-56 bg-[var(--tt-card)] border border-[var(--tt-border)] rounded-xl shadow-[var(--tt-shadow-modal)] p-2 z-50 animate-in fade-in zoom-in-95">
+                <div className="px-3 py-2 border-b border-[var(--tt-border-subtle)] mb-1">
+                  <p className="text-xs font-semibold text-[var(--tt-text)] truncate">{displayName}</p>
+                  <p className="text-[10px] text-[var(--tt-text-muted)] capitalize">{profile?.role || 'User'}</p>
                 </div>
+                <ThemeSelector />
                 <button
                   type="button"
                   onClick={handleLogout}
                   disabled={loggingOut}
-                  className="w-full text-left px-3 py-1.5 text-xs text-[#FF3B30] hover:bg-[#FF3B30]/10 rounded-lg flex items-center justify-between transition-colors"
+                  className="w-full text-left px-3 py-1.5 text-xs text-[var(--tt-accent)] hover:bg-[#FF3B30]/10 rounded-lg flex items-center justify-between transition-colors cursor-pointer"
                 >
                   <span>{loggingOut ? 'Signing out...' : 'Log out'}</span>
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -195,12 +204,12 @@ export function DashboardShell({
       {!isAdmin && (
         <nav
           aria-label="Mobile Navigation"
-          className="sm:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#1C1F24]/95 backdrop-blur-md border-t border-[#2F353D] px-6 py-2.5 flex items-center justify-around shadow-2xl"
+          className="sm:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--tt-nav-frost)] backdrop-blur-md border-t border-[var(--tt-border-subtle)] px-6 py-2.5 flex items-center justify-around shadow-2xl"
         >
           <Link
             href="/today"
             className={`flex flex-col items-center gap-1 min-w-[56px] py-1 transition-colors ${
-              pathname === '/today' ? 'text-white font-semibold' : 'text-[#9AA3AE]'
+              pathname === '/today' ? 'text-[var(--tt-text-strong)] font-semibold' : 'text-[var(--tt-text-muted)]'
             }`}
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -209,7 +218,41 @@ export function DashboardShell({
             <span className="text-[11px] flex items-center gap-1">
               Today
               {pathname === '/today' && (
-                <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B30] shadow-[0_0_6px_#FF3B30]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)]" />
+              )}
+            </span>
+          </Link>
+
+          <Link
+            href="/assign"
+            className={`flex flex-col items-center gap-1 min-w-[56px] py-1 transition-colors ${
+              pathname === '/assign' ? 'text-[var(--tt-text-strong)] font-semibold' : 'text-[var(--tt-text-muted)]'
+            }`}
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 4.5v15m7.5-7.5h-15" />
+            </svg>
+            <span className="text-[11px] flex items-center gap-1">
+              Assign
+              {pathname === '/assign' && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)]" />
+              )}
+            </span>
+          </Link>
+
+          <Link
+            href="/progress"
+            className={`flex flex-col items-center gap-1 min-w-[56px] py-1 transition-colors ${
+              pathname === '/progress' ? 'text-[var(--tt-text-strong)] font-semibold' : 'text-[var(--tt-text-muted)]'
+            }`}
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z" />
+            </svg>
+            <span className="text-[11px] flex items-center gap-1">
+              Progress
+              {pathname === '/progress' && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)]" />
               )}
             </span>
           </Link>
@@ -217,7 +260,7 @@ export function DashboardShell({
           <Link
             href="/calendar"
             className={`flex flex-col items-center gap-1 min-w-[56px] py-1 transition-colors ${
-              pathname === '/calendar' ? 'text-white font-semibold' : 'text-[#9AA3AE]'
+              pathname === '/calendar' ? 'text-[var(--tt-text-strong)] font-semibold' : 'text-[var(--tt-text-muted)]'
             }`}
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -226,7 +269,7 @@ export function DashboardShell({
             <span className="text-[11px] flex items-center gap-1">
               Calendar
               {pathname === '/calendar' && (
-                <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B30] shadow-[0_0_6px_#FF3B30]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)]" />
               )}
             </span>
           </Link>
@@ -235,7 +278,7 @@ export function DashboardShell({
             type="button"
             onClick={handleLogout}
             disabled={loggingOut}
-            className="flex flex-col items-center gap-1 min-w-[56px] py-1 text-[#9AA3AE] hover:text-[#FF3B30]"
+            className="flex flex-col items-center gap-1 min-w-[56px] py-1 text-[var(--tt-text-muted)] hover:text-[var(--tt-accent)]"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15M12 9l3 3m0 0l-3 3m3-3H3" />

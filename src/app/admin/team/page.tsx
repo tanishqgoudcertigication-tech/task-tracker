@@ -11,14 +11,16 @@ import { Toast } from '@/components/ui/toast';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/empty-state';
 import { supabase, Profile } from '@/lib/supabase';
+import { getCachedValue, setCachedValue, invalidateCachePrefixes } from '@/lib/client-cache';
 
 interface TeammateItem extends Profile {
   password?: string | null;
 }
 
 function TeamManagementContent() {
-  const [teammates, setTeammates] = useState<TeammateItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [initialTeamCache] = useState(() => getCachedValue<TeammateItem[]>('team:teammates'));
+  const [teammates, setTeammates] = useState<TeammateItem[]>(() => initialTeamCache ?? []);
+  const [loading, setLoading] = useState(() => !initialTeamCache);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
   // Search and notifications
@@ -56,6 +58,7 @@ function TeamManagementContent() {
   // Fetch teammates with their recorded passwords via admin endpoint
   useEffect(() => {
     let ignore = false;
+    const cacheKey = 'team:teammates';
 
     async function loadTeammates() {
       try {
@@ -68,10 +71,13 @@ function TeamManagementContent() {
           });
           if (res.ok) {
             const json = await res.json();
-            if (!ignore && Array.isArray(json.teammates)) {
-              setTeammates(json.teammates);
-              setFetchError(null);
-              setLoading(false);
+            if (Array.isArray(json.teammates)) {
+              setCachedValue(cacheKey, json.teammates);
+              if (!ignore) {
+                setTeammates(json.teammates);
+                setFetchError(null);
+                setLoading(false);
+              }
               return;
             }
           }
@@ -88,7 +94,9 @@ function TeamManagementContent() {
           if (error) {
             setFetchError(error.message);
           } else {
-            setTeammates(data || []);
+            const rows = data || [];
+            setCachedValue(cacheKey, rows);
+            setTeammates(rows);
             setFetchError(null);
           }
           setLoading(false);
@@ -205,7 +213,7 @@ function TeamManagementContent() {
       setPassword('');
       setShowPassword(false);
 
-      // Refresh teammates list
+      invalidateCachePrefixes(['team:', 'shared:users', 'admin:', 'reports:']);
       setRefreshKey((k) => k + 1);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error creating teammate.';
@@ -257,6 +265,7 @@ function TeamManagementContent() {
       setRevealedPasswords((prev) => ({ ...prev, [updatedId]: true }));
       setCreateSuccess(`Password for "${passwordModalTeammate.name || passwordModalTeammate.email}" updated successfully!`);
       setPasswordModalTeammate(null);
+      invalidateCachePrefixes(['team:']);
       setRefreshKey((k) => k + 1);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to update password.';
@@ -299,6 +308,7 @@ function TeamManagementContent() {
       }
 
       setTeammateToDelete(null);
+      invalidateCachePrefixes(['team:', 'shared:users', 'admin:', 'reports:', 'notifications:']);
       setRefreshKey((k) => k + 1);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error removing teammate.';
@@ -318,14 +328,14 @@ function TeamManagementContent() {
       <div className="space-y-8">
         {/* Create Teammate Form Card */}
         <Card stagger={1} className="space-y-6">
-          <div className="border-b border-[#2F353D] pb-4">
-            <span className="text-[10px] tracking-[0.2em] font-medium text-[#9AA3AE] uppercase block mb-1">
+          <div className="border-b border-[var(--tt-border-subtle)] pb-4">
+            <span className="text-[10px] tracking-[0.2em] font-medium text-[var(--tt-text-muted)] uppercase block mb-1">
               ACCOUNT PROVISIONING
             </span>
-            <h2 className="font-serif text-2xl font-light text-[#D9DEE5]">
+            <h2 className="font-serif text-2xl font-light text-[var(--tt-text)]">
               Add New Teammate
             </h2>
-            <p className="text-xs text-[#9AA3AE] mt-1">
+            <p className="text-xs text-[var(--tt-text-muted)] mt-1">
               Securely provisions an authenticated user and creates their profile.
             </p>
           </div>
@@ -342,7 +352,7 @@ function TeamManagementContent() {
           <form onSubmit={handleCreateTeammate} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
-                <label htmlFor="tm-name" className="block text-xs font-medium text-[#9AA3AE] mb-1.5">
+                <label htmlFor="tm-name" className="block text-xs font-medium text-[var(--tt-text-muted)] mb-1.5">
                   Full Name
                 </label>
                 <input
@@ -351,12 +361,12 @@ function TeamManagementContent() {
                   placeholder="e.g. Rahul Sharma"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl border border-[#2F353D] bg-[#252A31] px-3.5 py-2.5 text-xs text-[#D9DEE5] placeholder-[#9AA3AE]/40 focus:border-[#FF3B30] focus:ring-1 focus:ring-[#FF3B30] focus:outline-none transition-all"
+                  className="w-full min-h-[44px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3.5 py-2.5 text-xs text-[var(--tt-text)] placeholder-[var(--tt-text-muted)]/50 focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all"
                 />
               </div>
 
               <div>
-                <label htmlFor="tm-email" className="block text-xs font-medium text-[#9AA3AE] mb-1.5">
+                <label htmlFor="tm-email" className="block text-xs font-medium text-[var(--tt-text-muted)] mb-1.5">
                   Email Address *
                 </label>
                 <input
@@ -366,12 +376,12 @@ function TeamManagementContent() {
                   placeholder="rahul@example.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="w-full min-h-[44px] rounded-xl border border-[#2F353D] bg-[#252A31] px-3.5 py-2.5 text-xs text-[#D9DEE5] placeholder-[#9AA3AE]/40 focus:border-[#FF3B30] focus:ring-1 focus:ring-[#FF3B30] focus:outline-none transition-all"
+                  className="w-full min-h-[44px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3.5 py-2.5 text-xs text-[var(--tt-text)] placeholder-[var(--tt-text-muted)]/50 focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all"
                 />
               </div>
 
               <div>
-                <label htmlFor="tm-password" className="block text-xs font-medium text-[#9AA3AE] mb-1.5">
+                <label htmlFor="tm-password" className="block text-xs font-medium text-[var(--tt-text-muted)] mb-1.5">
                   Temporary Password *
                 </label>
                 <div className="relative">
@@ -382,12 +392,12 @@ function TeamManagementContent() {
                     placeholder="Min 6 characters"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full min-h-[44px] rounded-xl border border-[#2F353D] bg-[#252A31] px-3.5 py-2.5 pr-10 text-xs text-[#D9DEE5] placeholder-[#9AA3AE]/40 focus:border-[#FF3B30] focus:ring-1 focus:ring-[#FF3B30] focus:outline-none transition-all"
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3.5 py-2.5 pr-10 text-xs text-[var(--tt-text)] placeholder-[var(--tt-text-muted)]/50 focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#9AA3AE] hover:text-[#D9DEE5] focus:outline-none transition-colors cursor-pointer z-10"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] focus:outline-none transition-colors cursor-pointer z-10"
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
                     title={showPassword ? 'Hide password' : 'Show password'}
                   >
@@ -435,12 +445,12 @@ function TeamManagementContent() {
 
         {/* Teammates List Card */}
         <Card stagger={2} className="space-y-6">
-          <div className="flex items-center justify-between pb-4 border-b border-[#2F353D]">
+          <div className="flex items-center justify-between pb-4 border-b border-[var(--tt-border-subtle)]">
             <div>
-              <span className="text-[10px] tracking-[0.2em] font-medium text-[#9AA3AE] uppercase block mb-1">
+              <span className="text-[10px] tracking-[0.2em] font-medium text-[var(--tt-text-muted)] uppercase block mb-1">
                 ROSTER
               </span>
-              <h2 className="font-serif text-2xl font-light text-[#D9DEE5]">
+              <h2 className="font-serif text-2xl font-light text-[var(--tt-text)]">
                 Active Teammates ({teammates.length})
               </h2>
             </div>
@@ -466,9 +476,9 @@ function TeamManagementContent() {
           ) : (
             <>
               {/* Desktop Table with Thin Row Dividers */}
-              <div className="hidden sm:block overflow-x-auto rounded-[14px] border border-[#2F353D] bg-[#14171B]">
+              <div className="hidden sm:block overflow-x-auto rounded-[14px] border border-[var(--tt-border-subtle)] bg-[var(--tt-bg)]">
                 <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-[#252A31] border-b border-[#2F353D] text-[11px] font-medium tracking-wide uppercase text-[#9AA3AE]">
+                  <thead className="bg-[var(--tt-surface)] border-b border-[var(--tt-border-subtle)] text-[11px] font-medium tracking-wide uppercase text-[var(--tt-text-muted)]">
                     <tr>
                       <th className="p-3.5 min-w-[180px]">Name</th>
                       <th className="p-3.5">Email Address</th>
@@ -477,36 +487,36 @@ function TeamManagementContent() {
                       <th className="p-3.5 text-right min-w-[90px]">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#2F353D]">
+                  <tbody className="divide-y divide-[var(--tt-border-subtle)]">
                     {filteredTeammates.map((tm) => {
                       const initial = (tm.name || tm.email || '?').charAt(0).toUpperCase();
                       const isRevealed = !!revealedPasswords[tm.id];
 
                       return (
-                        <tr key={tm.id} className="hover:bg-[#252A31]/40 transition-colors">
+                        <tr key={tm.id} className="hover:bg-[var(--tt-surface)]/40 transition-colors">
                           <td className="p-3.5">
                             <div className="flex items-center gap-3">
-                              <div className="w-8 h-8 rounded-full bg-[#252A31] border border-[#2F353D] flex items-center justify-center font-medium text-xs text-[#D9DEE5]">
+                              <div className="w-8 h-8 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] flex items-center justify-center font-medium text-xs text-[var(--tt-text)]">
                                 {initial}
                               </div>
-                              <span className="font-medium text-[#D9DEE5]">
-                                {tm.name || <span className="italic text-[#9AA3AE]">No name set</span>}
+                              <span className="font-medium text-[var(--tt-text)]">
+                                {tm.name || <span className="italic text-[var(--tt-text-muted)]">No name set</span>}
                               </span>
                             </div>
                           </td>
-                          <td className="p-3.5 font-mono text-[11px] text-[#9AA3AE]">
+                          <td className="p-3.5 font-mono text-[11px] text-[var(--tt-text-muted)]">
                             {tm.email || '—'}
                           </td>
                           <td className="p-3.5">
                             {tm.password ? (
-                              <div className="inline-flex items-center gap-1.5 bg-[#1C1F24] border border-[#2F353D] rounded-lg px-2.5 py-1">
-                                <span className="font-mono text-xs text-[#D9DEE5] tracking-wider select-all">
+                              <div className="inline-flex items-center gap-1.5 bg-[var(--tt-card)] border border-[var(--tt-border-subtle)] rounded-lg px-2.5 py-1">
+                                <span className="font-mono text-xs text-[var(--tt-text)] tracking-wider select-all">
                                   {isRevealed ? tm.password : '••••••••'}
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => toggleRevealPassword(tm.id)}
-                                  className="p-1 rounded text-[#9AA3AE] hover:text-[#D9DEE5] transition-colors cursor-pointer"
+                                  className="p-1 rounded text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] transition-colors cursor-pointer"
                                   aria-label={isRevealed ? 'Hide password' : 'Show password'}
                                   title={isRevealed ? 'Hide password' : 'Show password'}
                                 >
@@ -524,12 +534,12 @@ function TeamManagementContent() {
                                 <button
                                   type="button"
                                   onClick={() => handleCopyPassword(tm.id, tm.password!)}
-                                  className="p-1 rounded text-[#9AA3AE] hover:text-[#D9DEE5] transition-colors cursor-pointer"
+                                  className="p-1 rounded text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] transition-colors cursor-pointer"
                                   aria-label="Copy password"
                                   title="Copy password"
                                 >
                                   {copiedId === tm.id ? (
-                                    <svg className="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <svg className="w-3.5 h-3.5 text-[var(--tt-green)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
                                     </svg>
                                   ) : (
@@ -546,7 +556,7 @@ function TeamManagementContent() {
                                     setShowNewPassword(false);
                                     setPasswordModalError(null);
                                   }}
-                                  className="p-1 rounded text-[#9AA3AE] hover:text-[#FF3B30] transition-colors cursor-pointer"
+                                  className="p-1 rounded text-[var(--tt-text-muted)] hover:text-[var(--tt-accent)] transition-colors cursor-pointer"
                                   title="Change password"
                                   aria-label="Change password"
                                 >
@@ -564,7 +574,7 @@ function TeamManagementContent() {
                                   setShowNewPassword(false);
                                   setPasswordModalError(null);
                                 }}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-[#FF5A4F] bg-[#FF3B30]/10 hover:bg-[#FF3B30]/20 border border-[#FF3B30]/30 transition-all cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-[var(--tt-accent-text)] bg-[#FF3B30]/10 hover:bg-[#FF3B30]/20 border border-[#FF3B30]/30 transition-all cursor-pointer"
                               >
                                 <span>Set Password</span>
                               </button>
@@ -589,7 +599,7 @@ function TeamManagementContent() {
                 </table>
               </div>
 
-              {/* Mobile Stacked Dark Cards */}
+              {/* Mobile Stacked Cards */}
               <div className="sm:hidden space-y-3">
                 {filteredTeammates.map((tm) => {
                   const initial = (tm.name || tm.email || '?').charAt(0).toUpperCase();
@@ -598,34 +608,34 @@ function TeamManagementContent() {
                   return (
                     <div
                       key={tm.id}
-                      className="p-4 rounded-xl bg-[#252A31] border border-[#2F353D] space-y-3 shadow-sm"
+                      className="p-4 rounded-xl bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] space-y-3 shadow-sm"
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 rounded-full bg-[#1C1F24] border border-[#2F353D] flex items-center justify-center font-medium text-xs text-[#D9DEE5]">
+                          <div className="w-8 h-8 rounded-full bg-[var(--tt-card)] border border-[var(--tt-border-subtle)] flex items-center justify-center font-medium text-xs text-[var(--tt-text)]">
                             {initial}
                           </div>
-                          <span className="font-medium text-sm text-[#D9DEE5]">
+                          <span className="font-medium text-sm text-[var(--tt-text)]">
                             {tm.name || 'Unnamed teammate'}
                           </span>
                         </div>
                         <Badge status="teammate" />
                       </div>
 
-                      <p className="font-mono text-xs text-[#9AA3AE] pl-10.5">{tm.email}</p>
+                      <p className="font-mono text-xs text-[var(--tt-text-muted)] pl-10.5">{tm.email}</p>
 
                       {/* Mobile Password Row */}
-                      <div className="flex items-center justify-between text-xs py-2 px-3 rounded-lg bg-[#1C1F24] border border-[#2F353D]">
-                        <span className="text-[11px] text-[#9AA3AE]">Password</span>
+                      <div className="flex items-center justify-between text-xs py-2 px-3 rounded-lg bg-[var(--tt-card)] border border-[var(--tt-border-subtle)]">
+                        <span className="text-[11px] text-[var(--tt-text-muted)]">Password</span>
                         {tm.password ? (
                           <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs text-[#D9DEE5] tracking-wider select-all">
+                            <span className="font-mono text-xs text-[var(--tt-text)] tracking-wider select-all">
                               {isRevealed ? tm.password : '••••••••'}
                             </span>
                             <button
                               type="button"
                               onClick={() => toggleRevealPassword(tm.id)}
-                              className="p-1 text-[#9AA3AE] hover:text-[#D9DEE5]"
+                              className="p-1 text-[var(--tt-text-muted)] hover:text-[var(--tt-text)]"
                               aria-label={isRevealed ? 'Hide password' : 'Show password'}
                             >
                               {isRevealed ? (
@@ -642,11 +652,11 @@ function TeamManagementContent() {
                             <button
                               type="button"
                               onClick={() => handleCopyPassword(tm.id, tm.password!)}
-                              className="p-1 text-[#9AA3AE] hover:text-[#D9DEE5]"
+                              className="p-1 text-[var(--tt-text-muted)] hover:text-[var(--tt-text)]"
                               aria-label="Copy password"
                             >
                               {copiedId === tm.id ? (
-                                <svg className="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-3.5 h-3.5 text-[var(--tt-green)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
                                 </svg>
                               ) : (
@@ -663,7 +673,7 @@ function TeamManagementContent() {
                                 setShowNewPassword(false);
                                 setPasswordModalError(null);
                               }}
-                              className="p-1 text-[#9AA3AE] hover:text-[#FF3B30]"
+                              className="p-1 text-[var(--tt-text-muted)] hover:text-[var(--tt-accent)]"
                               aria-label="Change password"
                             >
                               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -680,14 +690,14 @@ function TeamManagementContent() {
                               setShowNewPassword(false);
                               setPasswordModalError(null);
                             }}
-                            className="text-[11px] font-medium text-[#FF5A4F] hover:underline cursor-pointer"
+                            className="text-[11px] font-medium text-[var(--tt-accent-text)] hover:underline cursor-pointer"
                           >
                             Set Password
                           </button>
                         )}
                       </div>
 
-                      <div className="pt-2 flex justify-end border-t border-[#2F353D]">
+                      <div className="pt-2 flex justify-end border-t border-[var(--tt-border-subtle)]">
                         <Button
                           variant="danger"
                           size="sm"
@@ -714,14 +724,14 @@ function TeamManagementContent() {
         >
           {passwordModalTeammate && (
             <form onSubmit={handleSaveTeammatePassword} className="space-y-4">
-              <p className="text-xs text-[#9AA3AE] leading-relaxed">
-                Update or set a new password for <strong className="text-[#D9DEE5] font-semibold">{passwordModalTeammate.name || passwordModalTeammate.email}</strong>. This updates their login access and stores the password securely for admin visibility.
+              <p className="text-xs text-[var(--tt-text-muted)] leading-relaxed">
+                Update or set a new password for <strong className="text-[var(--tt-text)] font-semibold">{passwordModalTeammate.name || passwordModalTeammate.email}</strong>. This updates their login access and stores the password securely for admin visibility.
               </p>
 
               {passwordModalError && <Toast type="error" message={passwordModalError} />}
 
               <div>
-                <label htmlFor="modal-new-pwd" className="block text-xs font-medium text-[#9AA3AE] mb-1.5">
+                <label htmlFor="modal-new-pwd" className="block text-xs font-medium text-[var(--tt-text-muted)] mb-1.5">
                   New Password *
                 </label>
                 <div className="relative">
@@ -732,12 +742,12 @@ function TeamManagementContent() {
                     placeholder="Min 6 characters"
                     value={newTeammatePassword}
                     onChange={(e) => setNewTeammatePassword(e.target.value)}
-                    className="w-full min-h-[44px] rounded-xl border border-[#2F353D] bg-[#252A31] px-3.5 py-2.5 pr-10 text-xs text-[#D9DEE5] placeholder-[#9AA3AE]/40 focus:border-[#FF3B30] focus:ring-1 focus:ring-[#FF3B30] focus:outline-none transition-all"
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3.5 py-2.5 pr-10 text-xs text-[var(--tt-text)] placeholder-[var(--tt-text-muted)]/50 focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all"
                   />
                   <button
                     type="button"
                     onClick={() => setShowNewPassword((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#9AA3AE] hover:text-[#D9DEE5] focus:outline-none transition-colors cursor-pointer z-10"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] focus:outline-none transition-colors cursor-pointer z-10"
                     aria-label={showNewPassword ? 'Hide password' : 'Show password'}
                     title={showNewPassword ? 'Hide password' : 'Show password'}
                   >
@@ -788,11 +798,11 @@ function TeamManagementContent() {
         >
           {teammateToDelete && (
             <div className="space-y-4">
-              <p className="text-xs text-[#9AA3AE] leading-relaxed">
-                Are you sure you want to remove <strong className="text-[#D9DEE5] font-semibold">{teammateToDelete.name || teammateToDelete.email}</strong>? This action permanently revokes their login access and deletes their profile.
+              <p className="text-xs text-[var(--tt-text-muted)] leading-relaxed">
+                Are you sure you want to remove <strong className="text-[var(--tt-text)] font-semibold">{teammateToDelete.name || teammateToDelete.email}</strong>? This action permanently revokes their login access and deletes their profile.
               </p>
 
-              <div className="p-3 rounded-xl bg-[#252A31] border border-[#2F353D] text-xs font-mono text-[#9AA3AE]">
+              <div className="p-3 rounded-xl bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] text-xs font-mono text-[var(--tt-text-muted)]">
                 ID: {teammateToDelete.id}
               </div>
 

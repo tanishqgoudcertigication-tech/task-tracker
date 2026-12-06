@@ -8,7 +8,7 @@ export function Skeleton({
 }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={`bg-[#252A31] border border-[#2F353D] rounded-xl animate-pulse ${className}`}
+      className={`bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] rounded-xl animate-pulse ${className}`}
       {...props}
     />
   );

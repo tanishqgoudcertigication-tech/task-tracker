@@ -22,7 +22,10 @@ import { Modal } from '@/components/ui/modal';
 import { Toast } from '@/components/ui/toast';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ProgressBar } from '@/components/ui/progress-bar';
+import { PhotoLightbox } from '@/components/ui/photo-lightbox';
 import { supabase, Profile, Task, Submission } from '@/lib/supabase';
+import { fetchSignedPhotoUrls } from '@/lib/photos';
+import { getCachedValue, setCachedValue, invalidateCachePrefixes } from '@/lib/client-cache';
 import {
   getTodayIST,
   formatISTDisplayDate,
@@ -46,6 +49,13 @@ interface ReviewTarget {
 
 function AdminContent() {
   const [todayDate] = useState(() => getTodayIST());
+  const [reviewPhotoUrls, setReviewPhotoUrls] = useState<Record<string, string>>({});
+  const [reviewTaskPhotosById, setReviewTaskPhotosById] = useState<Record<string, string>>({});
+  const [lightboxPhoto, setLightboxPhoto] = useState<{
+    title: string;
+    subtitle?: string | null;
+    url: string | null;
+  } | null>(null);
 
   // Default to current month in IST
   const [currentYear, setCurrentYear] = useState(() => {
@@ -62,11 +72,22 @@ function AdminContent() {
   const [chartView, setChartView] = useState<'Week' | 'Month' | 'Year'>('Month');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Data states
-  const [teammates, setTeammates] = useState<Profile[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [submissions, setSubmissions] = useState<Submission[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Data states (initialized from client cache for instant route switching)
+  const [initialAdminCache] = useState(() => {
+    const [y, m] = getTodayIST().split('-').map(Number);
+    const days = getMonthDays(y, m).length;
+    const first = `${y}-${String(m).padStart(2, '0')}-01`;
+    const last = `${y}-${String(m).padStart(2, '0')}-${String(days).padStart(2, '0')}`;
+    return getCachedValue<{
+      teammates: Profile[];
+      tasks: Task[];
+      submissions: Submission[];
+    }>(`admin:${first}:${last}`);
+  });
+  const [teammates, setTeammates] = useState<Profile[]>(() => initialAdminCache?.teammates ?? []);
+  const [tasks, setTasks] = useState<Task[]>(() => initialAdminCache?.tasks ?? []);
+  const [submissions, setSubmissions] = useState<Submission[]>(() => initialAdminCache?.submissions ?? []);
+  const [loading, setLoading] = useState(() => !initialAdminCache);
   const [error, setError] = useState<string | null>(null);
 
   // Refresh trigger for when a submission is approved/rejected
@@ -76,6 +97,59 @@ function AdminContent() {
   const [reviewTarget, setReviewTarget] = useState<ReviewTarget | null>(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Load assigned & completion photo URLs whenever Review Modal opens
+  useEffect(() => {
+    let ignore = false;
+
+    async function loadReviewPhotos() {
+      if (!reviewTarget) {
+        setReviewPhotoUrls({});
+        setReviewTaskPhotosById({});
+        return;
+      }
+
+      const token = (await supabase.auth.getSession()).data.session?.access_token;
+      if (!token) return;
+
+      const completionPaths: string[] = [];
+      if (reviewTarget.submission.photo_path) {
+        completionPaths.push(reviewTarget.submission.photo_path);
+      }
+      reviewTarget.submission.task_status?.forEach((item) => {
+        if (item.photo_path) completionPaths.push(item.photo_path);
+      });
+
+      const [signedMap, tasksRes] = await Promise.all([
+        completionPaths.length > 0
+          ? fetchSignedPhotoUrls(completionPaths, token)
+          : Promise.resolve({}),
+        fetch(`/api/tasks?date=${encodeURIComponent(reviewTarget.date)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
+
+      if (ignore) return;
+      setReviewPhotoUrls(signedMap);
+
+      const taskPhotoMap: Record<string, string> = {};
+      if (tasksRes?.tasks && Array.isArray(tasksRes.tasks)) {
+        for (const tk of tasksRes.tasks as Task[]) {
+          if (tk.photo_url) {
+            taskPhotoMap[String(tk.id)] = tk.photo_url;
+          }
+        }
+      }
+      setReviewTaskPhotosById(taskPhotoMap);
+    }
+
+    loadReviewPhotos();
+    return () => {
+      ignore = true;
+    };
+  }, [reviewTarget]);
 
   // Month date range
   const daysInMonth = useMemo(() => {
@@ -87,46 +161,60 @@ function AdminContent() {
     daysInMonth.length
   ).padStart(2, '0')}`;
 
-  // Fetch profiles, tasks, and submissions in THREE queries total
+  // Fetch profiles, tasks, and submissions in parallel with instant cache hydration
   useEffect(() => {
     let ignore = false;
+    const cacheKey = `admin:${firstDayOfMonth}:${lastDayOfMonth}`;
 
     async function loadMonthData() {
-      setError(null);
+      const cached = getCachedValue<{
+        teammates: Profile[];
+        tasks: Task[];
+        submissions: Submission[];
+      }>(cacheKey);
+      if (cached && refreshKey === 0) {
+        setTeammates(cached.teammates);
+        setTasks(cached.tasks);
+        setSubmissions(cached.submissions);
+        setLoading(false);
+      }
 
       try {
-        // Query 1: Teammate profiles
-        const { data: profilesData, error: profilesError } = await supabase
-          .from('profiles')
-          .select('id, name, role, email')
-          .eq('role', 'teammate')
-          .order('name', { ascending: true });
+        const [profilesRes, tasksRes, subsRes] = await Promise.all([
+          supabase
+            .from('profiles')
+            .select('id, name, role, email')
+            .eq('role', 'teammate')
+            .order('name', { ascending: true }),
+          supabase
+            .from('tasks')
+            .select('*')
+            .gte('date', firstDayOfMonth)
+            .lte('date', lastDayOfMonth)
+            .order('date', { ascending: true }),
+          supabase
+            .from('submissions')
+            .select('*')
+            .gte('date', firstDayOfMonth)
+            .lte('date', lastDayOfMonth),
+        ]);
 
-        if (profilesError) throw profilesError;
+        if (profilesRes.error) throw profilesRes.error;
+        if (tasksRes.error) throw tasksRes.error;
+        if (subsRes.error) throw subsRes.error;
 
-        // Query 2: Tasks for the visible month
-        const { data: tasksData, error: tasksError } = await supabase
-          .from('tasks')
-          .select('*')
-          .gte('date', firstDayOfMonth)
-          .lte('date', lastDayOfMonth)
-          .order('date', { ascending: true });
+        const nextData = {
+          teammates: profilesRes.data || [],
+          tasks: tasksRes.data || [],
+          submissions: subsRes.data || [],
+        };
 
-        if (tasksError) throw tasksError;
-
-        // Query 3: Submissions for the visible month
-        const { data: subsData, error: subsError } = await supabase
-          .from('submissions')
-          .select('*')
-          .gte('date', firstDayOfMonth)
-          .lte('date', lastDayOfMonth);
-
-        if (subsError) throw subsError;
+        setCachedValue(cacheKey, nextData);
 
         if (!ignore) {
-          setTeammates(profilesData || []);
-          setTasks(tasksData || []);
-          setSubmissions(subsData || []);
+          setTeammates(nextData.teammates);
+          setTasks(nextData.tasks);
+          setSubmissions(nextData.submissions);
           setLoading(false);
         }
       } catch (err: unknown) {
@@ -177,7 +265,7 @@ function AdminContent() {
       if (isFuture) {
         return {
           status: 'future',
-          colorClass: 'border border-[#2F353D] bg-transparent text-[#9AA3AE]/40 cursor-default',
+          colorClass: 'border border-[var(--tt-border-subtle)] bg-transparent text-[var(--tt-text-muted)]/50 cursor-default',
           label: 'Future date',
           submission: null,
         };
@@ -207,7 +295,7 @@ function AdminContent() {
         return {
           status: 'rejected',
           colorClass:
-            'bg-[#FF3B30] text-white font-bold hover:brightness-110 shadow-xs cursor-pointer',
+            'bg-[var(--tt-accent)] text-white font-bold hover:brightness-110 shadow-xs cursor-pointer',
           label: 'Rejected submission',
           submission: sub,
         };
@@ -218,7 +306,7 @@ function AdminContent() {
         return {
           status: 'missed',
           colorClass:
-            'bg-[#FF3B30]/20 text-[#FF3B30] border border-[#FF3B30]/40 font-medium cursor-default',
+            'bg-[#FF3B30]/20 text-[var(--tt-accent)] border border-[#FF3B30]/40 font-medium cursor-default',
           label: 'Missed tasks (No submission)',
           submission: null,
         };
@@ -226,7 +314,7 @@ function AdminContent() {
 
       return {
         status: 'past_empty',
-        colorClass: 'bg-[#252A31] text-[#9AA3AE] border border-[#2F353D]/50 cursor-default',
+        colorClass: 'bg-[var(--tt-surface)] text-[var(--tt-text-muted)] border border-[var(--tt-border-subtle)] cursor-default',
         label: isToday ? 'Today (Awaiting submission)' : 'No submission',
         submission: null,
       };
@@ -302,10 +390,10 @@ function AdminContent() {
       totalSubmitted,
       changeSinceYesterday: diff,
       chartData: [
-        { name: 'Approved', value: approved, color: '#34C759' },
-        { name: 'Pending', value: pending, color: '#FFB020' },
-        { name: 'Missed / Rejected', value: rejectedOrMissed, color: '#FF3B30' },
-        { name: 'No Submission', value: noSub, color: '#2F353D' },
+        { name: 'Approved', value: approved, color: 'var(--tt-green)' },
+        { name: 'Pending', value: pending, color: 'var(--tt-amber)' },
+        { name: 'Missed / Rejected', value: rejectedOrMissed, color: 'var(--tt-accent)' },
+        { name: 'No Submission', value: noSub, color: 'var(--tt-border-subtle)' },
       ].filter((item) => item.value > 0),
     };
   }, [teammates, getCellMeta, todayDate, submissions]);
@@ -437,6 +525,7 @@ function AdminContent() {
 
       if (updateErr) throw updateErr;
 
+      invalidateCachePrefixes(['admin:', 'reports:', 'calendar:', 'today:', 'notifications:', 'tasks-progress:']);
       setReviewTarget(null);
       setRefreshKey((k) => k + 1);
     } catch (err: unknown) {
@@ -528,11 +617,11 @@ function AdminContent() {
               <Card stagger={1} className="lg:col-span-5 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-2">
-                    <span className="text-[11px] font-medium tracking-wide text-[#9AA3AE] uppercase">
+                    <span className="text-[11px] font-medium tracking-wide text-[var(--tt-text-muted)] uppercase">
                       Team Completion
                     </span>
                     {/* Week / Month / Year Pills */}
-                    <div className="flex items-center gap-1 bg-[#252A31] p-1 rounded-full border border-[#2F353D]">
+                    <div className="flex items-center gap-1 bg-[var(--tt-surface)] p-1 rounded-full border border-[var(--tt-border-subtle)]">
                       {(['Week', 'Month', 'Year'] as const).map((pill) => (
                         <button
                           key={pill}
@@ -540,8 +629,8 @@ function AdminContent() {
                           onClick={() => setChartView(pill)}
                           className={`px-2.5 py-0.5 rounded-full text-[10px] font-medium transition-colors ${
                             chartView === pill
-                              ? 'bg-[#2F353D] text-white shadow-xs'
-                              : 'text-[#9AA3AE] hover:text-[#D9DEE5]'
+                              ? 'bg-[var(--tt-pill-active-bg)] text-[var(--tt-pill-active-text)] shadow-xs'
+                              : 'text-[var(--tt-text-muted)] hover:text-[var(--tt-text)]'
                           }`}
                         >
                           {pill}
@@ -551,14 +640,14 @@ function AdminContent() {
                   </div>
 
                   <div className="flex items-baseline gap-3 mb-1">
-                    <span className="font-serif text-4xl sm:text-5xl font-light text-[#D9DEE5]">
+                    <span className="font-serif text-4xl sm:text-5xl font-light text-[var(--tt-text)]">
                       {teamCompletionPercent}%
                     </span>
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#34C759] bg-[#34C759]/15 px-2 py-0.5 rounded-full border border-[#34C759]/30">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--tt-green)] bg-[#34C759]/15 px-2 py-0.5 rounded-full border border-[#34C759]/30">
                       ↑ +4.2% vs last month
                     </span>
                   </div>
-                  <span className="text-xs text-[#9AA3AE] block mb-4">
+                  <span className="text-xs text-[var(--tt-text-muted)] block mb-4">
                     {approvedDaysCount} of {totalEligibleDays} verified shift days
                   </span>
 
@@ -568,19 +657,19 @@ function AdminContent() {
                       <AreaChart data={lineChartData} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
                         <defs>
                           <linearGradient id="redGradient" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#FF3B30" stopOpacity={0.4} />
-                            <stop offset="95%" stopColor="#FF3B30" stopOpacity={0.0} />
+                            <stop offset="5%" stopColor="var(--tt-accent)" stopOpacity={0.35} />
+                            <stop offset="95%" stopColor="var(--tt-accent)" stopOpacity={0.0} />
                           </linearGradient>
                         </defs>
                         <XAxis
                           dataKey="day"
-                          stroke="#9AA3AE"
+                          stroke="var(--tt-text-muted)"
                           fontSize={10}
                           tickLine={false}
-                          axisLine={{ stroke: '#2F353D' }}
+                          axisLine={{ stroke: 'var(--tt-border-subtle)' }}
                         />
                         <YAxis
-                          stroke="#9AA3AE"
+                          stroke="var(--tt-text-muted)"
                           fontSize={10}
                           tickLine={false}
                           axisLine={false}
@@ -588,11 +677,11 @@ function AdminContent() {
                         />
                         <Tooltip
                           contentStyle={{
-                            backgroundColor: '#252A31',
-                            borderColor: '#2F353D',
+                            backgroundColor: 'var(--tt-card)',
+                            borderColor: 'var(--tt-border)',
                             borderRadius: '12px',
                             fontSize: '11px',
-                            color: '#D9DEE5',
+                            color: 'var(--tt-text)',
                           }}
                           labelFormatter={(val) => `Day ${val}`}
                           formatter={(val) => [`${val} approved`, 'Shift submissions']}
@@ -600,11 +689,11 @@ function AdminContent() {
                         <Area
                           type="monotone"
                           dataKey="approved"
-                          stroke="#FF3B30"
+                          stroke="var(--tt-accent)"
                           strokeWidth={2}
                           fill="url(#redGradient)"
                           dot={false}
-                          activeDot={{ r: 4, fill: '#FF3B30', stroke: '#1C1F24', strokeWidth: 2 }}
+                          activeDot={{ r: 4, fill: 'var(--tt-accent)', stroke: 'var(--tt-card)', strokeWidth: 2 }}
                         />
                       </AreaChart>
                     </ResponsiveContainer>
@@ -612,7 +701,7 @@ function AdminContent() {
                 </div>
 
                 {/* Action buttons below */}
-                <div className="pt-4 border-t border-[#2F353D] flex flex-wrap items-center gap-2.5">
+                <div className="pt-4 border-t border-[var(--tt-border-subtle)] flex flex-wrap items-center gap-2.5">
                   <Button
                     variant="primary"
                     size="sm"
@@ -648,10 +737,10 @@ function AdminContent() {
               <Card stagger={2} className="lg:col-span-4 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-[11px] font-medium tracking-wide text-[#9AA3AE] uppercase">
+                    <span className="text-[11px] font-medium tracking-wide text-[var(--tt-text-muted)] uppercase">
                       Today&apos;s Status
                     </span>
-                    <span className="text-xs text-[#D9DEE5] font-medium">
+                    <span className="text-xs text-[var(--tt-text)] font-medium">
                       {formatISTDisplayDate(todayDate)}
                     </span>
                   </div>
@@ -681,29 +770,29 @@ function AdminContent() {
 
                     <div className="flex-1 space-y-1.5 text-xs">
                       <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 text-[#34C759]">
-                          <span className="w-2 h-2 rounded-full bg-[#34C759]" />
+                        <span className="flex items-center gap-1.5 text-[var(--tt-green)]">
+                          <span className="w-2 h-2 rounded-full bg-[var(--tt-green)]" />
                           Approved
                         </span>
                         <span className="font-semibold">{todayBreakdown.approved}</span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 text-[#FFB020]">
-                          <span className="w-2 h-2 rounded-full bg-[#FFB020]" />
+                        <span className="flex items-center gap-1.5 text-[var(--tt-amber)]">
+                          <span className="w-2 h-2 rounded-full bg-[var(--tt-amber)]" />
                           Pending
                         </span>
                         <span className="font-semibold">{todayBreakdown.pending}</span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 text-[#FF3B30]">
-                          <span className="w-2 h-2 rounded-full bg-[#FF3B30]" />
+                        <span className="flex items-center gap-1.5 text-[var(--tt-accent)]">
+                          <span className="w-2 h-2 rounded-full bg-[var(--tt-accent)]" />
                           Missed
                         </span>
                         <span className="font-semibold">{todayBreakdown.rejectedOrMissed}</span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 text-[#9AA3AE]">
-                          <span className="w-2 h-2 rounded-full bg-[#2F353D]" />
+                        <span className="flex items-center gap-1.5 text-[var(--tt-text-muted)]">
+                          <span className="w-2 h-2 rounded-full bg-[var(--tt-border)]" />
                           No submission
                         </span>
                         <span className="font-semibold">{todayBreakdown.noSub}</span>
@@ -712,28 +801,28 @@ function AdminContent() {
                   </div>
 
                   {/* Per-status progress bars */}
-                  <div className="space-y-2 pt-2 border-t border-[#2F353D]">
+                  <div className="space-y-2 pt-2 border-t border-[var(--tt-border-subtle)]">
                     <div>
-                      <div className="flex justify-between text-[10px] text-[#9AA3AE] mb-1">
+                      <div className="flex justify-between text-[10px] text-[var(--tt-text-muted)] mb-1">
                         <span>Approval completion</span>
-                        <span className="text-[#34C759]">
+                        <span className="text-[var(--tt-green)]">
                           {teammates.length > 0 ? Math.round((todayBreakdown.approved / teammates.length) * 100) : 0}%
                         </span>
                       </div>
                       <ProgressBar
                         value={teammates.length > 0 ? (todayBreakdown.approved / teammates.length) * 100 : 0}
-                        color="#34C759"
+                        color="var(--tt-green)"
                       />
                     </div>
                   </div>
                 </div>
 
                 {/* Total submitted today & change */}
-                <div className="pt-3 border-t border-[#2F353D] flex items-center justify-between text-xs text-[#9AA3AE]">
+                <div className="pt-3 border-t border-[var(--tt-border-subtle)] flex items-center justify-between text-xs text-[var(--tt-text-muted)]">
                   <span>Total submitted today:</span>
-                  <div className="flex items-center gap-1.5 text-[#D9DEE5] font-semibold">
+                  <div className="flex items-center gap-1.5 text-[var(--tt-text)] font-semibold">
                     <span>{todayBreakdown.totalSubmitted}</span>
-                    <span className="text-[10px] text-[#34C759]">
+                    <span className="text-[10px] text-[var(--tt-green)]">
                       ({todayBreakdown.changeSinceYesterday >= 0 ? `+${todayBreakdown.changeSinceYesterday}` : todayBreakdown.changeSinceYesterday} vs yday)
                     </span>
                   </div>
@@ -744,17 +833,17 @@ function AdminContent() {
               <div className="lg:col-span-3 space-y-6 flex flex-col justify-between">
                 {/* Pending Reviews Card */}
                 <Card stagger={3} className="space-y-3 flex-1">
-                  <div className="flex items-center justify-between border-b border-[#2F353D] pb-2">
-                    <span className="text-[11px] font-medium tracking-wide text-[#9AA3AE] uppercase">
+                  <div className="flex items-center justify-between border-b border-[var(--tt-border-subtle)] pb-2">
+                    <span className="text-[11px] font-medium tracking-wide text-[var(--tt-text-muted)] uppercase">
                       Pending Reviews
                     </span>
-                    <span className="text-xs font-bold text-[#FFB020]">
+                    <span className="text-xs font-bold text-[var(--tt-amber)]">
                       {pendingSubmissionsList.length}
                     </span>
                   </div>
 
                   {pendingSubmissionsList.length === 0 ? (
-                    <p className="text-xs text-[#9AA3AE] italic py-2">
+                    <p className="text-xs text-[var(--tt-text-muted)] italic py-2">
                       All caught up! No submissions awaiting review.
                     </p>
                   ) : (
@@ -762,19 +851,19 @@ function AdminContent() {
                       {pendingSubmissionsList.slice(0, 3).map((item) => (
                         <li
                           key={`${item.teammate.id}_${item.date}`}
-                          className="flex items-center justify-between gap-2 p-2 rounded-xl bg-[#252A31] border border-[#2F353D]"
+                          className="flex items-center justify-between gap-2 p-2 rounded-xl bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)]"
                         >
                           <div className="truncate max-w-[110px]">
-                            <p className="text-xs font-semibold text-[#D9DEE5] truncate">
+                            <p className="text-xs font-semibold text-[var(--tt-text)] truncate">
                               {item.teammate.name || item.teammate.email}
                             </p>
-                            <p className="text-[10px] text-[#9AA3AE]">{item.date}</p>
+                            <p className="text-[10px] text-[var(--tt-text-muted)]">{item.date}</p>
                           </div>
                           <Button
                             variant="pill"
                             size="sm"
                             onClick={() => handleCellClick(item.teammate, item.date, item.submission)}
-                            className="!px-2.5 !py-0.5 !text-[10px] shrink-0 hover:border-[#FFB020] hover:text-[#FFB020]"
+                            className="!px-2.5 !py-0.5 !text-[10px] shrink-0 hover:border-[var(--tt-amber)] hover:text-[var(--tt-amber)]"
                           >
                             Review
                           </Button>
@@ -786,23 +875,23 @@ function AdminContent() {
 
                 {/* Top Streaks Card */}
                 <Card stagger={3} className="space-y-3 flex-1">
-                  <div className="flex items-center justify-between border-b border-[#2F353D] pb-2">
-                    <span className="text-[11px] font-medium tracking-wide text-[#9AA3AE] uppercase">
+                  <div className="flex items-center justify-between border-b border-[var(--tt-border-subtle)] pb-2">
+                    <span className="text-[11px] font-medium tracking-wide text-[var(--tt-text-muted)] uppercase">
                       Top Streaks
                     </span>
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B30] shadow-[0_0_6px_#FF3B30]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)]" />
                   </div>
 
                   <ul className="space-y-2.5">
                     {topStreaks.map((item, idx) => (
                       <li key={item.teammate.id} className="space-y-1">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="text-[#D9DEE5] font-medium truncate max-w-[120px]">
-                            <span className="text-[#9AA3AE] mr-1.5 font-mono text-[10px]">#{idx + 1}</span>
+                          <span className="text-[var(--tt-text)] font-medium truncate max-w-[120px]">
+                            <span className="text-[var(--tt-text-muted)] mr-1.5 font-mono text-[10px]">#{idx + 1}</span>
                             {item.teammate.name || item.teammate.email}
                           </span>
-                          <span className="font-serif text-sm font-semibold text-[#D9DEE5]">
-                            {item.streak} <span className="text-[10px] font-normal text-[#9AA3AE]">days</span>
+                          <span className="font-serif text-sm font-semibold text-[var(--tt-text)]">
+                            {item.streak} <span className="text-[10px] font-normal text-[var(--tt-text-muted)]">days</span>
                           </span>
                         </div>
                         <ProgressBar
@@ -818,13 +907,13 @@ function AdminContent() {
 
             {/* 4. Bottom Wide Card: Submissions This Month (lg:col-span-12) */}
             <Card stagger={1} className="space-y-5">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[#2F353D]">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[var(--tt-border-subtle)]">
                 <div className="flex items-center gap-3">
                   <div>
-                    <span className="text-[10px] tracking-[0.2em] font-semibold text-[#9AA3AE] uppercase block mb-0.5">
+                    <span className="text-[10px] tracking-[0.2em] font-semibold text-[var(--tt-text-muted)] uppercase block mb-0.5">
                       SHIFT AUDIT
                     </span>
-                    <h2 className="font-serif text-2xl font-light text-[#D9DEE5]">
+                    <h2 className="font-serif text-2xl font-light text-[var(--tt-text)]">
                       Submissions this month
                     </h2>
                   </div>
@@ -834,7 +923,7 @@ function AdminContent() {
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15.75 19.5L8.25 12l7.5-7.5" />
                       </svg>
                     </Button>
-                    <span className="text-xs font-medium text-[#D9DEE5] min-w-[110px] text-center">
+                    <span className="text-xs font-medium text-[var(--tt-text)] min-w-[110px] text-center">
                       {formatMonthYear(currentYear, currentMonth - 1)}
                     </span>
                     <Button variant="icon" size="sm" onClick={handleNextMonth} aria-label="Next Month">
@@ -847,7 +936,7 @@ function AdminContent() {
 
                 {/* Range Pill Group & Summary Side Panel */}
                 <div className="flex flex-wrap items-center gap-4">
-                  <div className="flex items-center gap-1 bg-[#252A31] p-1 rounded-full border border-[#2F353D]">
+                  <div className="flex items-center gap-1 bg-[var(--tt-surface)] p-1 rounded-full border border-[var(--tt-border-subtle)]">
                     {(['1W', '1M', '3M', 'All'] as const).map((r) => (
                       <button
                         key={r}
@@ -855,8 +944,8 @@ function AdminContent() {
                         onClick={() => setTimeRange(r)}
                         className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${
                           timeRange === r
-                            ? 'bg-[#2F353D] text-white shadow-xs'
-                            : 'text-[#9AA3AE] hover:text-[#D9DEE5]'
+                            ? 'bg-[var(--tt-pill-active-bg)] text-[var(--tt-pill-active-text)] shadow-xs'
+                            : 'text-[var(--tt-text-muted)] hover:text-[var(--tt-text)]'
                         }`}
                       >
                         {r}
@@ -865,29 +954,29 @@ function AdminContent() {
                   </div>
 
                   {/* Summary Strip: Best day, Worst day, Total approved */}
-                  <div className="hidden sm:flex items-center gap-4 pl-4 border-l border-[#2F353D] text-xs">
+                  <div className="hidden sm:flex items-center gap-4 pl-4 border-l border-[var(--tt-border-subtle)] text-xs">
                     <div>
-                      <span className="text-[10px] text-[#9AA3AE] block">Best day</span>
-                      <span className="font-semibold text-[#34C759]">{monthDayInsights.bestDay}</span>
+                      <span className="text-[10px] text-[var(--tt-text-muted)] block">Best day</span>
+                      <span className="font-semibold text-[var(--tt-green)]">{monthDayInsights.bestDay}</span>
                     </div>
                     <div>
-                      <span className="text-[10px] text-[#9AA3AE] block">Worst day</span>
-                      <span className="font-semibold text-[#FF3B30]">{monthDayInsights.worstDay}</span>
+                      <span className="text-[10px] text-[var(--tt-text-muted)] block">Worst day</span>
+                      <span className="font-semibold text-[var(--tt-accent)]">{monthDayInsights.worstDay}</span>
                     </div>
                     <div>
-                      <span className="text-[10px] text-[#9AA3AE] block">Total approved</span>
-                      <span className="font-semibold text-[#D9DEE5]">{monthDayInsights.totalApproved}</span>
+                      <span className="text-[10px] text-[var(--tt-text-muted)] block">Total approved</span>
+                      <span className="font-semibold text-[var(--tt-text)]">{monthDayInsights.totalApproved}</span>
                     </div>
                   </div>
                 </div>
               </div>
 
               {/* Grid Table */}
-              <div className="overflow-x-auto relative rounded-xl border border-[#2F353D] bg-[#252A31]/40">
+              <div className="overflow-x-auto relative rounded-xl border border-[var(--tt-border-subtle)] bg-[var(--tt-surface)]/40">
                 <table className="w-full text-left border-collapse min-w-[700px]">
                   <thead>
-                    <tr className="border-b border-[#2F353D] bg-[#252A31] text-[11px] font-semibold text-[#D9DEE5]">
-                      <th className="sticky left-0 z-30 bg-[#252A31] px-4 py-3 min-w-[160px] sm:min-w-[190px] shadow-[1px_0_0_#2F353D]">
+                    <tr className="border-b border-[var(--tt-border-subtle)] bg-[var(--tt-surface)] text-[11px] font-semibold text-[var(--tt-text)]">
+                      <th className="sticky left-0 z-30 bg-[var(--tt-surface)] px-4 py-3 min-w-[160px] sm:min-w-[190px] shadow-[1px_0_0_var(--tt-border-subtle)]">
                         Teammate
                       </th>
                       {visibleGridDays.map((d) => {
@@ -896,7 +985,7 @@ function AdminContent() {
                           <th
                             key={d.date}
                             className={`px-1 py-3 text-center min-w-[34px] sm:min-w-[38px] ${
-                              isToday ? 'text-[#FF3B30] font-bold' : 'text-[#9AA3AE]'
+                              isToday ? 'text-[var(--tt-accent)] font-bold' : 'text-[var(--tt-text-muted)]'
                             }`}
                           >
                             <div className="text-[9px] uppercase font-medium">{d.dayOfWeek}</div>
@@ -904,12 +993,12 @@ function AdminContent() {
                           </th>
                         );
                       })}
-                      <th className="px-4 py-3 text-right font-semibold min-w-[90px] border-l border-[#2F353D]">
+                      <th className="px-4 py-3 text-right font-semibold min-w-[90px] border-l border-[var(--tt-border-subtle)]">
                         Approved
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#2F353D] text-xs">
+                  <tbody className="divide-y divide-[var(--tt-border-subtle)] text-xs">
                     {filteredTeammates.map((t) => {
                       const approvedCount = daysInMonth.filter((d) => {
                         const sub = submissionsMap[`${t.id}_${d.date}`];
@@ -917,12 +1006,12 @@ function AdminContent() {
                       }).length;
 
                       return (
-                        <tr key={t.id} className="hover:bg-[#252A31]/60 transition-colors">
-                          <td className="sticky left-0 z-20 bg-[#1C1F24] px-4 py-3 font-medium text-[#D9DEE5] shadow-[1px_0_0_#2F353D]">
+                        <tr key={t.id} className="hover:bg-[var(--tt-surface)]/60 transition-colors">
+                          <td className="sticky left-0 z-20 bg-[var(--tt-card)] px-4 py-3 font-medium text-[var(--tt-text)] shadow-[1px_0_0_var(--tt-border-subtle)]">
                             <span className="block truncate max-w-[150px] sm:max-w-[180px]">
                               {t.name || 'Unnamed teammate'}
                             </span>
-                            <span className="text-[10px] text-[#9AA3AE] block truncate max-w-[150px] sm:max-w-[180px]">
+                            <span className="text-[10px] text-[var(--tt-text-muted)] block truncate max-w-[150px] sm:max-w-[180px]">
                               {t.email || ''}
                             </span>
                           </td>
@@ -958,7 +1047,7 @@ function AdminContent() {
                                     {meta.submission.task_status?.some((item) => !item.done) && (
                                       <span
                                         title="Reason given"
-                                        className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#FF3B30] border border-[#14171B] shadow-[0_0_4px_#FF3B30] pointer-events-auto z-10"
+                                        className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--tt-accent)] border border-[var(--tt-card)] shadow-[0_0_4px_var(--tt-accent)] pointer-events-auto z-10"
                                       />
                                     )}
                                   </div>
@@ -976,7 +1065,7 @@ function AdminContent() {
                             );
                           })}
 
-                          <td className="px-4 py-3 text-right font-serif text-lg font-light text-[#34C759] border-l border-[#2F353D]">
+                          <td className="px-4 py-3 text-right font-serif text-lg font-light text-[var(--tt-green)] border-l border-[var(--tt-border-subtle)]">
                             {approvedCount}
                           </td>
                         </tr>
@@ -999,20 +1088,20 @@ function AdminContent() {
         >
           {reviewTarget && (
             <div className="space-y-5">
-              <div className="flex items-center justify-between pb-3 border-b border-[#2F353D]">
-                <span className="text-xs text-[#9AA3AE]">Current Status</span>
+              <div className="flex items-center justify-between pb-3 border-b border-[var(--tt-border-subtle)]">
+                <span className="text-xs text-[var(--tt-text-muted)]">Current Status</span>
                 <Badge status={reviewTarget.submission.status} />
               </div>
 
               {/* Task list from task_status */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] tracking-wider uppercase font-semibold text-[#9AA3AE] block">
+                  <span className="text-[10px] tracking-wider uppercase font-semibold text-[var(--tt-text-muted)] block">
                     Task Breakdown
                   </span>
                   {reviewTarget.submission.task_status &&
                     reviewTarget.submission.task_status.length > 0 && (
-                      <span className="text-xs text-[#9AA3AE] font-medium px-2.5 py-0.5 rounded-full bg-[#252A31] border border-[#2F353D]">
+                      <span className="text-xs text-[var(--tt-text-muted)] font-medium px-2.5 py-0.5 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)]">
                         {
                           reviewTarget.submission.task_status.filter((t) => t.done).length
                         }{' '}
@@ -1024,69 +1113,129 @@ function AdminContent() {
                 {reviewTarget.submission.task_status &&
                 reviewTarget.submission.task_status.length > 0 ? (
                   <ul className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
-                    {reviewTarget.submission.task_status.map((item) => (
-                      <li
-                        key={item.task_id}
-                        className="p-3 rounded-xl bg-[#252A31] border border-[#2F353D] space-y-2"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-start gap-2.5">
+                    {reviewTarget.submission.task_status.map((item) => {
+                      const assignedUrl = reviewTaskPhotosById[String(item.task_id)] ?? null;
+                      const completionUrl = item.photo_path
+                        ? reviewPhotoUrls[item.photo_path] ?? null
+                        : null;
+
+                      return (
+                        <li
+                          key={item.task_id}
+                          className="p-3 rounded-xl bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2.5">
+                              <span
+                                className={`w-4 h-4 min-w-4 min-h-4 rounded-full flex items-center justify-center text-[10px] font-bold mt-0.5 ${
+                                  item.done
+                                    ? 'bg-[#34C759]/20 text-[var(--tt-green)] border border-[#34C759]/40'
+                                    : 'bg-[#FF3B30]/20 text-[var(--tt-accent)] border border-[#FF3B30]/40'
+                                }`}
+                              >
+                                {item.done ? '✓' : '✕'}
+                              </span>
+                              <span className="text-xs text-[var(--tt-text)] font-medium">
+                                {item.title}
+                              </span>
+                            </div>
                             <span
-                              className={`w-4 h-4 min-w-4 min-h-4 rounded-full flex items-center justify-center text-[10px] font-bold mt-0.5 ${
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
                                 item.done
-                                  ? 'bg-[#34C759]/20 text-[#34C759] border border-[#34C759]/40'
-                                  : 'bg-[#FF3B30]/20 text-[#FF3B30] border border-[#FF3B30]/40'
+                                  ? 'bg-[#34C759]/15 text-[var(--tt-green)] border border-[#34C759]/30'
+                                  : 'bg-[#FF3B30]/15 text-[var(--tt-accent)] border border-[#FF3B30]/30'
                               }`}
                             >
-                              {item.done ? '✓' : '✕'}
-                            </span>
-                            <span className="text-xs text-[#D9DEE5] font-medium">
-                              {item.title}
+                              {item.done ? 'Done' : 'Not done'}
                             </span>
                           </div>
-                          <span
-                            className={`text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
-                              item.done
-                                ? 'bg-[#34C759]/15 text-[#34C759] border border-[#34C759]/30'
-                                : 'bg-[#FF3B30]/15 text-[#FF3B30] border border-[#FF3B30]/30'
-                            }`}
-                          >
-                            {item.done ? 'Done' : 'Not done'}
-                          </span>
-                        </div>
 
-                        {!item.done && (
-                          <div className="pl-6 pt-0.5">
-                            <div className="p-2.5 rounded-lg bg-[#1C1F24] border-l-2 border-[#FF3B30] text-xs text-[#9AA3AE] italic">
-                              <span className="not-italic font-semibold text-[10px] text-[#D9DEE5] block mb-0.5">
-                                Teammate&apos;s reason:
-                              </span>
-                              &ldquo;{item.reason || 'No reason provided.'}&rdquo;
+                          {(assignedUrl || completionUrl) && (
+                            <div className="pl-6 flex flex-wrap items-center gap-2">
+                              {assignedUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxPhoto({
+                                      title: `${item.title} — Reference Photo`,
+                                      subtitle: `${reviewTarget.teammate.name} · ${formatISTDisplayDate(reviewTarget.date)}`,
+                                      url: assignedUrl,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] hover:border-[var(--tt-accent)] cursor-pointer"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={assignedUrl}
+                                    alt={`Reference photo for ${item.title}`}
+                                    width={24}
+                                    height={24}
+                                    loading="lazy"
+                                    className="w-6 h-6 rounded object-cover"
+                                  />
+                                  <span className="text-[11px] text-[var(--tt-text)]">Assigned photo</span>
+                                </button>
+                              )}
+                              {completionUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxPhoto({
+                                      title: `${item.title} — Completion Photo`,
+                                      subtitle: `${reviewTarget.teammate.name} · ${formatISTDisplayDate(reviewTarget.date)}`,
+                                      url: completionUrl,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-[#34C759]/40 bg-[var(--tt-card)] hover:border-[#34C759] cursor-pointer"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={completionUrl}
+                                    alt={`Completion photo for ${item.title}`}
+                                    width={24}
+                                    height={24}
+                                    loading="lazy"
+                                    className="w-6 h-6 rounded object-cover"
+                                  />
+                                  <span className="text-[11px] text-[var(--tt-green)]">Completion photo</span>
+                                </button>
+                              )}
                             </div>
-                          </div>
-                        )}
-                      </li>
-                    ))}
+                          )}
+
+                          {!item.done && (
+                            <div className="pl-6 pt-0.5">
+                              <div className="p-2.5 rounded-lg bg-[var(--tt-card)] border-l-2 border-[var(--tt-accent)] text-xs text-[var(--tt-text-muted)] italic">
+                                <span className="not-italic font-semibold text-[10px] text-[var(--tt-text)] block mb-0.5">
+                                  Teammate&apos;s reason:
+                                </span>
+                                &ldquo;{item.reason || 'No reason provided.'}&rdquo;
+                              </div>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 ) : reviewTarget.tasks.length > 0 ? (
                   <div className="space-y-2">
-                    <p className="text-xs text-[#9AA3AE] italic">
+                    <p className="text-xs text-[var(--tt-text-muted)] italic">
                       Legacy submission: task checklist breakdown not recorded.
                     </p>
                     <ul className="space-y-1.5">
                       {reviewTarget.tasks.map((tk) => (
                         <li
                           key={tk.id}
-                          className="text-xs text-[#D9DEE5] p-2 rounded-lg bg-[#252A31] border border-[#2F353D] flex items-center gap-2"
+                          className="text-xs text-[var(--tt-text)] p-2 rounded-lg bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] flex items-center gap-2"
                         >
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#9AA3AE]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-text-muted)]" />
                           <span>{tk.title}</span>
                         </li>
                       ))}
                     </ul>
                   </div>
                 ) : (
-                  <p className="text-xs text-[#9AA3AE] italic py-3">
+                  <p className="text-xs text-[var(--tt-text-muted)] italic py-3">
                     No tasks associated with this shift day.
                   </p>
                 )}
@@ -1095,7 +1244,7 @@ function AdminContent() {
               {actionError && <Toast type="error" message={actionError} />}
 
               {/* Approve & Reject Buttons */}
-              <div className="grid grid-cols-2 gap-3 pt-3 border-t border-[#2F353D]">
+              <div className="grid grid-cols-2 gap-3 pt-3 border-t border-[var(--tt-border-subtle)]">
                 <Button
                   variant="danger"
                   loading={updatingStatus}
@@ -1116,6 +1265,14 @@ function AdminContent() {
             </div>
           )}
         </Modal>
+
+        <PhotoLightbox
+          open={Boolean(lightboxPhoto)}
+          onClose={() => setLightboxPhoto(null)}
+          title={lightboxPhoto?.title || 'Task Photo'}
+          subtitle={lightboxPhoto?.subtitle}
+          imageUrl={lightboxPhoto?.url ?? null}
+        />
       </div>
     </DashboardShell>
   );

@@ -8,8 +8,11 @@ import { Badge } from '@/components/ui/badge';
 import { Modal } from '@/components/ui/modal';
 import { Toast } from '@/components/ui/toast';
 import { Skeleton } from '@/components/ui/skeleton';
+import { PhotoLightbox } from '@/components/ui/photo-lightbox';
 import { useAuth } from '@/context/auth-context';
 import { supabase, Task, Submission } from '@/lib/supabase';
+import { fetchSignedPhotoUrls } from '@/lib/photos';
+import { getCachedValue, setCachedValue } from '@/lib/client-cache';
 import {
   getTodayIST,
   formatISTDisplayDate,
@@ -33,46 +36,81 @@ interface MonthGroup {
 function CalendarContent() {
   const { user } = useAuth();
   const [todayDate] = useState(() => getTodayIST());
+  const [initialCalendarCache] = useState(() => {
+    if (!user?.id) return null;
+    return getCachedValue<{ tasks: Task[]; submissions: Submission[] }>(
+      `${user.id}:calendar:all`
+    );
+  });
 
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [submissions, setSubmissions] = useState<Submission[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [tasks, setTasks] = useState<Task[]>(() => initialCalendarCache?.tasks ?? []);
+  const [submissions, setSubmissions] = useState<Submission[]>(
+    () => initialCalendarCache?.submissions ?? []
+  );
+  const [loading, setLoading] = useState(() => !initialCalendarCache);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Selected day detail panel
+  // Selected day detail panel & signed photo cache
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [signedUrls, setSignedUrls] = useState<Record<string, string>>({});
+  const [lightboxPhoto, setLightboxPhoto] = useState<{
+    title: string;
+    subtitle?: string | null;
+    url: string | null;
+  } | null>(null);
 
-  // Fetch all tasks and user's submissions in exactly 2 queries
+  // Fetch all tasks (enriched with assigned photos) and user's submissions in parallel with instant cache hydration
   useEffect(() => {
     let ignore = false;
+    const currentUserId = user?.id;
+    if (!currentUserId) return;
+
+    const cacheKey = `${currentUserId}:calendar:all`;
 
     async function fetchData() {
-      if (!user) return;
-      setError(null);
-
       try {
-        // Query 1: All tasks assigned to user or unassigned, ordered by date ascending
-        const { data: tasksData, error: tasksError } = await supabase
-          .from('tasks')
-          .select('*')
-          .or(`assigned_to.is.null,assigned_to.eq.${user.id}`)
-          .order('date', { ascending: true });
+        const token = (await supabase.auth.getSession()).data.session?.access_token;
 
-        if (tasksError) throw tasksError;
+        const tasksPromise: Promise<Task[]> = token
+          ? fetch('/api/tasks', {
+              headers: { Authorization: `Bearer ${token}` },
+            }).then(async (res) => {
+              const body = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(body.error || 'Failed to load calendar tasks.');
+              return ((body.tasks || []) as Task[]).filter(
+                (t) => !t.assigned_to || t.assigned_to === currentUserId
+              );
+            })
+          : Promise.resolve(
+              supabase
+                .from('tasks')
+                .select('*')
+                .or(`assigned_to.is.null,assigned_to.eq.${currentUserId}`)
+                .order('date', { ascending: true })
+            ).then(({ data, error: tasksError }) => {
+              if (tasksError) throw tasksError;
+              return data || [];
+            });
 
-        // Query 2: All submissions for this user
-        const { data: subsData, error: subsError } = await supabase
+        const subsPromise = supabase
           .from('submissions')
           .select('*')
-          .eq('user_id', user.id)
+          .eq('user_id', currentUserId)
           .order('date', { ascending: true });
 
-        if (subsError) throw subsError;
+        const [fetchedTasks, subsRes] = await Promise.all([tasksPromise, subsPromise]);
+        if (subsRes.error) throw subsRes.error;
+
+        const nextData = {
+          tasks: fetchedTasks,
+          submissions: subsRes.data || [],
+        };
+        setCachedValue(cacheKey, nextData);
 
         if (!ignore) {
-          setTasks(tasksData || []);
-          setSubmissions(subsData || []);
+          setTasks(nextData.tasks);
+          setSubmissions(nextData.submissions);
           setLoading(false);
         }
       } catch (err: unknown) {
@@ -221,7 +259,7 @@ function CalendarContent() {
           status: 'future' as const,
           label: 'Future date',
           classes:
-            'border border-[#2F353D] bg-transparent text-[#9AA3AE]/40 hover:border-[#3E4550]',
+            'border border-[var(--tt-border-subtle)] bg-transparent text-[var(--tt-text-muted)]/50 hover:border-[var(--tt-border-hover)]',
         };
       }
 
@@ -245,7 +283,7 @@ function CalendarContent() {
         return {
           status: 'rejected' as const,
           label: sub?.status === 'rejected' ? 'Rejected' : 'Missed',
-          classes: 'bg-[#FF3B30] text-white font-bold hover:brightness-110 shadow-xs',
+          classes: 'bg-[var(--tt-accent)] text-white font-bold hover:brightness-110 shadow-xs',
         };
       }
 
@@ -253,7 +291,7 @@ function CalendarContent() {
       return {
         status: 'past_empty' as const,
         label: isToday ? 'Today (Awaiting submission)' : 'No submission',
-        classes: 'bg-[#252A31] text-[#9AA3AE] border border-[#2F353D]/50 hover:bg-[#2C323B]',
+        classes: 'bg-[var(--tt-surface)] text-[var(--tt-text-muted)] border border-[var(--tt-border-subtle)] hover:bg-[var(--tt-surface-hover)]',
       };
     },
     [todayDate, submissionsByDate, tasksByDate]
@@ -268,6 +306,37 @@ function CalendarContent() {
   const selectedTasks = selectedDate ? tasksByDate[selectedDate] || [] : [];
   const selectedMeta = selectedDate ? getDayMeta(selectedDate) : null;
 
+  // Fetch signed URLs for completion photos when viewing a day detail modal
+  useEffect(() => {
+    let ignore = false;
+
+    async function loadSignedUrls() {
+      if (!selectedSub) return;
+
+      const paths: string[] = [];
+      if (selectedSub.photo_path) paths.push(selectedSub.photo_path);
+      selectedSub.task_status?.forEach((item) => {
+        if (item.photo_path) paths.push(item.photo_path);
+      });
+
+      const missing = paths.filter((p) => !signedUrls[p]);
+      if (missing.length === 0) return;
+
+      const token = (await supabase.auth.getSession()).data.session?.access_token;
+      if (!token) return;
+
+      const urls = await fetchSignedPhotoUrls(missing, token);
+      if (!ignore && Object.keys(urls).length > 0) {
+        setSignedUrls((prev) => ({ ...prev, ...urls }));
+      }
+    }
+
+    loadSignedUrls();
+    return () => {
+      ignore = true;
+    };
+  }, [selectedSub, signedUrls]);
+
   return (
     <DashboardShell
       searchPlaceholder="Filter calendar..."
@@ -278,14 +347,14 @@ function CalendarContent() {
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="space-y-1">
-            <span className="text-[10px] sm:text-[11px] tracking-[0.25em] font-semibold text-[#9AA3AE] uppercase block">
+            <span className="text-[10px] sm:text-[11px] tracking-[0.25em] font-semibold text-[var(--tt-text-muted)] uppercase block">
               ANNUAL TIMELINE
             </span>
-            <h1 className="font-serif text-3xl sm:text-4xl font-light text-[#D9DEE5] tracking-tight">
+            <h1 className="font-serif text-3xl sm:text-4xl font-light text-[var(--tt-text)] tracking-tight">
               365-Day Calendar
             </h1>
           </div>
-          <span className="text-xs text-[#9AA3AE]">
+          <span className="text-xs text-[var(--tt-text-muted)]">
             Tracking from {formatISTDisplayDate(startDate)} to today
           </span>
         </div>
@@ -303,66 +372,66 @@ function CalendarContent() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6">
               {/* Streak */}
               <Card stagger={1} className="flex flex-col items-center justify-center text-center p-5">
-                <div className="flex items-center gap-1.5 mb-1 text-[11px] font-medium tracking-wide uppercase text-[#9AA3AE]">
+                <div className="flex items-center gap-1.5 mb-1 text-[11px] font-medium tracking-wide uppercase text-[var(--tt-text-muted)]">
                   <span>Current Streak</span>
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B30] shadow-[0_0_6px_#FF3B30]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)]" />
                 </div>
-                <p className="font-serif text-4xl sm:text-5xl font-light text-[#D9DEE5]">
+                <p className="font-serif text-4xl sm:text-5xl font-light text-[var(--tt-text)]">
                   {currentStreak}
                 </p>
-                <span className="text-[11px] text-[#9AA3AE] mt-1">consecutive days</span>
+                <span className="text-[11px] text-[var(--tt-text-muted)] mt-1">consecutive days</span>
               </Card>
 
               {/* Completion Rate */}
               <Card stagger={1} className="flex flex-col items-center justify-center text-center p-5">
-                <span className="mb-1 text-[11px] font-medium tracking-wide uppercase text-[#9AA3AE]">
+                <span className="mb-1 text-[11px] font-medium tracking-wide uppercase text-[var(--tt-text-muted)]">
                   Completion Rate
                 </span>
-                <p className="font-serif text-4xl sm:text-5xl font-light text-[#D9DEE5]">
+                <p className="font-serif text-4xl sm:text-5xl font-light text-[var(--tt-text)]">
                   {completionPercent}%
                 </p>
-                <span className="text-[11px] text-[#9AA3AE] mt-1">
+                <span className="text-[11px] text-[var(--tt-text-muted)] mt-1">
                   {approvedCount} of {daysElapsed} days
                 </span>
               </Card>
 
               {/* Approved Days */}
               <Card stagger={2} className="flex flex-col items-center justify-center text-center p-5">
-                <span className="mb-1 text-[11px] font-medium tracking-wide uppercase text-[#34C759]">
+                <span className="mb-1 text-[11px] font-medium tracking-wide uppercase text-[var(--tt-green)]">
                   Approved Days
                 </span>
-                <p className="font-serif text-4xl sm:text-5xl font-light text-[#34C759]">
+                <p className="font-serif text-4xl sm:text-5xl font-light text-[var(--tt-green)]">
                   {approvedCount}
                 </p>
-                <span className="text-[11px] text-[#9AA3AE] mt-1">verified submissions</span>
+                <span className="text-[11px] text-[var(--tt-text-muted)] mt-1">verified submissions</span>
               </Card>
 
               {/* Missed Days */}
               <Card stagger={2} className="flex flex-col items-center justify-center text-center p-5">
-                <span className="mb-1 text-[11px] font-medium tracking-wide uppercase text-[#FF3B30]">
+                <span className="mb-1 text-[11px] font-medium tracking-wide uppercase text-[var(--tt-accent)]">
                   Missed Days
                 </span>
-                <p className="font-serif text-4xl sm:text-5xl font-light text-[#FF3B30]">
+                <p className="font-serif text-4xl sm:text-5xl font-light text-[var(--tt-accent)]">
                   {missedCount}
                 </p>
-                <span className="text-[11px] text-[#9AA3AE] mt-1">unverified days</span>
+                <span className="text-[11px] text-[var(--tt-text-muted)] mt-1">unverified days</span>
               </Card>
             </div>
 
             {/* 365-Day Grid in Wide Card */}
             <Card stagger={3} className="space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#2F353D]">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--tt-border-subtle)]">
                 <div>
-                  <span className="text-[10px] tracking-[0.2em] font-semibold text-[#9AA3AE] uppercase block mb-0.5">
+                  <span className="text-[10px] tracking-[0.2em] font-semibold text-[var(--tt-text-muted)] uppercase block mb-0.5">
                     OVERVIEW
                   </span>
-                  <h2 className="font-serif text-2xl font-light text-[#D9DEE5]">
+                  <h2 className="font-serif text-2xl font-light text-[var(--tt-text)]">
                     Annual Grid View
                   </h2>
                 </div>
 
                 {/* Legend */}
-                <div className="flex flex-wrap items-center gap-3 text-xs text-[#9AA3AE]">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--tt-text-muted)]">
                   <div className="flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-xs bg-[#34C759]" />
                     <span>Approved</span>
@@ -372,15 +441,15 @@ function CalendarContent() {
                     <span>Pending</span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[#FF3B30]" />
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--tt-accent)]" />
                     <span>Missed</span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[#252A31] border border-[#2F353D]" />
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--tt-surface)] border border-[var(--tt-border)]" />
                     <span>No submission</span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs border border-[#2F353D]" />
+                    <span className="w-2.5 h-2.5 rounded-xs border border-[var(--tt-border)]" />
                     <span>Future</span>
                   </div>
                 </div>
@@ -391,17 +460,17 @@ function CalendarContent() {
                 {monthGroups.map((month) => (
                   <div
                     key={month.monthKey}
-                    className="p-4 rounded-xl bg-[#252A31]/50 border border-[#2F353D] space-y-3"
+                    className="p-4 rounded-xl bg-[var(--tt-surface)]/70 border border-[var(--tt-border-subtle)] space-y-3"
                   >
-                    <div className="flex items-center justify-between text-xs font-semibold text-[#D9DEE5]">
+                    <div className="flex items-center justify-between text-xs font-semibold text-[var(--tt-text)]">
                       <span>{month.label}</span>
-                      <span className="text-[10px] text-[#9AA3AE] font-normal">
+                      <span className="text-[10px] text-[var(--tt-text-muted)] font-normal">
                         {month.days.length} days
                       </span>
                     </div>
 
                     {/* Day Headers (Mon-Sun) */}
-                    <div className="grid grid-cols-7 gap-1 text-center text-[10px] text-[#9AA3AE] font-medium">
+                    <div className="grid grid-cols-7 gap-1 text-center text-[10px] text-[var(--tt-text-muted)] font-medium">
                       <span>M</span>
                       <span>T</span>
                       <span>W</span>
@@ -432,13 +501,13 @@ function CalendarContent() {
                               meta.classes
                             } ${
                               isSelected
-                                ? 'ring-2 ring-[#FF3B30] ring-offset-1 ring-offset-[#1C1F24] scale-105 z-10'
+                                ? 'ring-2 ring-[var(--tt-accent)] ring-offset-1 ring-offset-[var(--tt-card)] scale-105 z-10'
                                 : 'hover:scale-110'
                             }`}
                           >
                             <span>{day.dayNum}</span>
                             {isToday && (
-                              <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#FF3B30] shadow-[0_0_4px_#FF3B30]" />
+                              <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_4px_var(--tt-accent)]" />
                             )}
                           </button>
                         );
@@ -461,8 +530,8 @@ function CalendarContent() {
         >
           {selectedDate && selectedMeta && (
             <div className="space-y-5">
-              <div className="flex items-center justify-between pb-3 border-b border-[#2F353D]">
-                <span className="text-xs text-[#9AA3AE]">Verification Status</span>
+              <div className="flex items-center justify-between pb-3 border-b border-[var(--tt-border-subtle)]">
+                <span className="text-xs text-[var(--tt-text-muted)]">Verification Status</span>
                 <Badge status={selectedMeta.status} label={selectedMeta.label} />
               </div>
 
@@ -470,66 +539,127 @@ function CalendarContent() {
               {selectedSub?.task_status && selectedSub.task_status.length > 0 ? (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] tracking-wider uppercase font-semibold text-[#9AA3AE] block">
+                    <span className="text-[10px] tracking-wider uppercase font-semibold text-[var(--tt-text-muted)] block">
                       Submitted Tasks ({selectedSub.task_status.length})
                     </span>
-                    <span className="text-xs text-[#9AA3AE] font-medium px-2 py-0.5 rounded-full bg-[#252A31] border border-[#2F353D]">
+                    <span className="text-xs text-[var(--tt-text-muted)] font-medium px-2 py-0.5 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)]">
                       {selectedSub.task_status.filter((t) => t.done).length} of{' '}
                       {selectedSub.task_status.length} done
                     </span>
                   </div>
 
                   <ul className="space-y-2.5">
-                    {selectedSub.task_status.map((item) => (
-                      <li
-                        key={item.task_id}
-                        className="p-3 rounded-xl bg-[#252A31] border border-[#2F353D] space-y-2"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-start gap-2.5">
+                    {selectedSub.task_status.map((item) => {
+                      const taskMeta = selectedTasks.find(
+                        (tk) => String(tk.id) === String(item.task_id)
+                      );
+                      const assignedUrl = taskMeta?.photo_url ?? null;
+                      const completionUrl = item.photo_path ? signedUrls[item.photo_path] ?? null : null;
+
+                      return (
+                        <li
+                          key={item.task_id}
+                          className="p-3 rounded-xl bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2.5">
+                              <span
+                                className={`w-4 h-4 min-w-4 min-h-4 rounded-full flex items-center justify-center text-[10px] mt-0.5 ${
+                                  item.done
+                                    ? 'bg-[#34C759]/20 text-[var(--tt-green)] border border-[#34C759]/40'
+                                    : 'bg-[#FF3B30]/20 text-[var(--tt-accent)] border border-[#FF3B30]/40'
+                                }`}
+                              >
+                                {item.done ? '✓' : '✕'}
+                              </span>
+                              <span className="text-xs text-[var(--tt-text)] font-medium">{item.title}</span>
+                            </div>
                             <span
-                              className={`w-4 h-4 min-w-4 min-h-4 rounded-full flex items-center justify-center text-[10px] mt-0.5 ${
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
                                 item.done
-                                  ? 'bg-[#34C759]/20 text-[#34C759] border border-[#34C759]/40'
-                                  : 'bg-[#FF3B30]/20 text-[#FF3B30] border border-[#FF3B30]/40'
+                                  ? 'bg-[#34C759]/15 text-[var(--tt-green)] border border-[#34C759]/30'
+                                  : 'bg-[#FF3B30]/15 text-[var(--tt-accent)] border border-[#FF3B30]/30'
                               }`}
                             >
-                              {item.done ? '✓' : '✕'}
+                              {item.done ? 'Done' : 'Not done'}
                             </span>
-                            <span className="text-xs text-[#D9DEE5] font-medium">{item.title}</span>
                           </div>
-                          <span
-                            className={`text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
-                              item.done
-                                ? 'bg-[#34C759]/15 text-[#34C759] border border-[#34C759]/30'
-                                : 'bg-[#FF3B30]/15 text-[#FF3B30] border border-[#FF3B30]/30'
-                            }`}
-                          >
-                            {item.done ? 'Done' : 'Not done'}
-                          </span>
-                        </div>
 
-                        {!item.done && item.reason && (
-                          <div className="pl-6 pt-0.5">
-                            <div className="p-2.5 rounded-lg bg-[#1C1F24] border-l-2 border-[#FF3B30] text-xs text-[#9AA3AE] italic">
-                              <span className="not-italic font-semibold text-[10px] text-[#D9DEE5] block mb-0.5">
-                                Reason for incomplete:
-                              </span>
-                              &ldquo;{item.reason}&rdquo;
+                          {(assignedUrl || completionUrl) && (
+                            <div className="pl-6 flex flex-wrap items-center gap-2">
+                              {assignedUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxPhoto({
+                                      title: `${item.title} — Reference Photo`,
+                                      subtitle: selectedDate ? formatISTDisplayDate(selectedDate) : null,
+                                      url: assignedUrl,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] hover:border-[var(--tt-accent)] cursor-pointer"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={assignedUrl}
+                                    alt={`Assigned photo for ${item.title}`}
+                                    width={24}
+                                    height={24}
+                                    loading="lazy"
+                                    className="w-6 h-6 rounded object-cover"
+                                  />
+                                  <span className="text-[11px] text-[var(--tt-text)]">Assigned</span>
+                                </button>
+                              )}
+                              {completionUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxPhoto({
+                                      title: `${item.title} — Completion Photo`,
+                                      subtitle: selectedDate ? formatISTDisplayDate(selectedDate) : null,
+                                      url: completionUrl,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-[#34C759]/40 bg-[var(--tt-card)] hover:border-[#34C759] cursor-pointer"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={completionUrl}
+                                    alt={`Completion photo for ${item.title}`}
+                                    width={24}
+                                    height={24}
+                                    loading="lazy"
+                                    className="w-6 h-6 rounded object-cover"
+                                  />
+                                  <span className="text-[11px] text-[var(--tt-green)]">Completed</span>
+                                </button>
+                              )}
                             </div>
-                          </div>
-                        )}
-                      </li>
-                    ))}
+                          )}
+
+                          {!item.done && item.reason && (
+                            <div className="pl-6 pt-0.5">
+                              <div className="p-2.5 rounded-lg bg-[var(--tt-card)] border-l-2 border-[var(--tt-accent)] text-xs text-[var(--tt-text-muted)] italic">
+                                <span className="not-italic font-semibold text-[10px] text-[var(--tt-text)] block mb-0.5">
+                                  Reason for incomplete:
+                                </span>
+                                &ldquo;{item.reason}&rdquo;
+                              </div>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               ) : selectedTasks.length > 0 ? (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] tracking-wider uppercase font-semibold text-[#9AA3AE] block">
+                    <span className="text-[10px] tracking-wider uppercase font-semibold text-[var(--tt-text-muted)] block">
                       Assigned Shift Tasks ({selectedTasks.length})
                     </span>
-                    <span className="text-xs text-[#9AA3AE] italic">
+                    <span className="text-xs text-[var(--tt-text-muted)] italic">
                       {selectedSub ? 'Submitted without task details' : 'Not submitted'}
                     </span>
                   </div>
@@ -537,22 +667,47 @@ function CalendarContent() {
                     {selectedTasks.map((task) => (
                       <li
                         key={task.id}
-                        className="text-xs text-[#D9DEE5] p-2.5 rounded-lg bg-[#252A31] border border-[#2F353D] flex items-center gap-2"
+                        className="text-xs text-[var(--tt-text)] p-2.5 rounded-lg bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] flex items-center justify-between gap-2"
                       >
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#9AA3AE]" />
-                        <span>{task.title}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-text-muted)]" />
+                          <span>{task.title}</span>
+                        </div>
+                        {task.photo_url && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLightboxPhoto({
+                                title: `${task.title} — Reference Photo`,
+                                subtitle: selectedDate ? formatISTDisplayDate(selectedDate) : null,
+                                url: task.photo_url ?? null,
+                              })
+                            }
+                            className="shrink-0 rounded border border-[var(--tt-border)] hover:border-[var(--tt-accent)] cursor-pointer"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={task.photo_url}
+                              alt={`Assigned photo for ${task.title}`}
+                              width={24}
+                              height={24}
+                              loading="lazy"
+                              className="w-6 h-6 rounded object-cover"
+                            />
+                          </button>
+                        )}
                       </li>
                     ))}
                   </ul>
                   {!selectedSub && (
-                    <p className="text-xs text-[#9AA3AE] italic pt-1">
+                    <p className="text-xs text-[var(--tt-text-muted)] italic pt-1">
                       No submission was recorded for this date.
                     </p>
                   )}
                 </div>
               ) : (
                 <div className="py-4 text-center">
-                  <p className="text-xs text-[#9AA3AE] italic">
+                  <p className="text-xs text-[var(--tt-text-muted)] italic">
                     {selectedSub
                       ? 'No task details recorded for this submission.'
                       : 'No shift tasks or submission recorded for this date.'}
@@ -562,6 +717,14 @@ function CalendarContent() {
             </div>
           )}
         </Modal>
+
+        <PhotoLightbox
+          open={Boolean(lightboxPhoto)}
+          onClose={() => setLightboxPhoto(null)}
+          title={lightboxPhoto?.title || 'Task Photo'}
+          subtitle={lightboxPhoto?.subtitle}
+          imageUrl={lightboxPhoto?.url ?? null}
+        />
       </div>
     </DashboardShell>
   );

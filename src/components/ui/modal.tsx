@@ -40,20 +40,20 @@ export function Modal({
       role="dialog"
       aria-modal="true"
       aria-label={title || 'Modal dialog'}
-      className="fixed inset-0 z-50 bg-[#0E1013]/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[var(--tt-overlay)] backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
     >
       <div
-        className={`bg-[#1C1F24] border border-[#2F353D] rounded-[18px] shadow-[0_25px_60px_rgba(0,0,0,0.85)] animate-modal-in w-full ${maxWidth} p-6 sm:p-7 text-[#D9DEE5] relative my-auto`}
+        className={`bg-[var(--tt-card)] border border-[var(--tt-border)] rounded-[18px] shadow-[var(--tt-shadow-modal)] animate-modal-in w-full ${maxWidth} p-6 sm:p-7 text-[var(--tt-text)] relative my-auto`}
       >
-        <div className="flex items-start justify-between pb-3.5 border-b border-[#2F353D] mb-5">
+        <div className="flex items-start justify-between pb-3.5 border-b border-[var(--tt-border-subtle)] mb-5">
           <div>
             {eyebrow && (
-              <span className="text-[10px] tracking-[0.25em] font-semibold text-[#9AA3AE] uppercase block mb-1">
+              <span className="text-[10px] tracking-[0.25em] font-semibold text-[var(--tt-text-muted)] uppercase block mb-1">
                 {eyebrow}
               </span>
             )}
             {title && (
-              <h3 className="font-serif text-2xl font-light text-[#D9DEE5] tracking-tight">
+              <h3 className="font-serif text-2xl font-light text-[var(--tt-text)] tracking-tight">
                 {title}
               </h3>
             )}

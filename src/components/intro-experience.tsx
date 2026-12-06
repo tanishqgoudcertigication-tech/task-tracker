@@ -8,9 +8,11 @@ import React, {
   useSyncExternalStore,
   FormEvent,
 } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { supabase, getCurrentProfile } from '@/lib/supabase';
+import { supabase, fetchProfileByUserId } from '@/lib/supabase';
 import { useAuth } from '@/context/auth-context';
+import { ThemeToggle } from '@/components/ui/theme-toggle';
 
 let introSeenListeners: Array<() => void> = [];
 function notifyIntroSeen() {
@@ -59,7 +61,12 @@ interface IntroExperienceProps {
 
 export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
   const router = useRouter();
-  const { user, profile, loading: authLoading, refreshProfile } = useAuth();
+  const {
+    user,
+    profile,
+    loading: authLoading,
+    isPasswordRecovery,
+  } = useAuth();
 
   const isLoginMode = mode === 'login';
   const introSeen = useIntroSeen();
@@ -79,6 +86,7 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
   const [submitting, setSubmitting] = useState(false);
 
   const emailInputRef = useRef<HTMLInputElement>(null);
+  const hasNavigatedRef = useRef(false);
 
   // Focus email when settled or timer completes at 4.5s
   useEffect(() => {
@@ -104,16 +112,42 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
     return () => clearTimeout(timer);
   }, [isSettled, replayCount]);
 
-  // Redirect if logged in
+  // Redirect if logged in (or route to password reset if in recovery flow)
   useEffect(() => {
-    if (!authLoading && user && profile) {
+    if (authLoading) return;
+
+    if (!user) {
+      hasNavigatedRef.current = false;
+      return;
+    }
+
+    if (hasNavigatedRef.current) return;
+
+    if (isPasswordRecovery) {
+      hasNavigatedRef.current = true;
+      router.replace('/reset-password');
+      return;
+    }
+
+    if (typeof window !== 'undefined') {
+      const hash = window.location.hash;
+      const search = window.location.search;
+      if (hash.includes('type=recovery') || search.includes('type=recovery')) {
+        hasNavigatedRef.current = true;
+        router.replace(`/reset-password${search}${hash}`);
+        return;
+      }
+    }
+
+    if (user && profile) {
+      hasNavigatedRef.current = true;
       if (profile.role === 'admin') {
         router.replace('/admin');
       } else {
         router.replace('/today');
       }
     }
-  }, [authLoading, user, profile, router]);
+  }, [authLoading, user, profile, isPasswordRecovery, router]);
 
   // Handle Skip Trigger (shows login card immediately)
   const handleSkip = useCallback((reason?: string) => {
@@ -162,47 +196,62 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
   // Form submit handler
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submitting) return;
+
+    const cleanEmail = email.trim().toLowerCase();
     setErrorMsg(null);
     setSubmitting(true);
 
     try {
       const { data, error } = await supabase.auth.signInWithPassword({
-        email,
+        email: cleanEmail,
         password,
       });
 
       if (error) {
-        setErrorMsg(error.message);
+        const lower = error.message.toLowerCase();
+        if (lower.includes('failed to fetch') || lower.includes('fetch failed')) {
+          setErrorMsg(
+            'Unable to reach the authentication server. Please check your connection and try again.'
+          );
+        } else {
+          setErrorMsg(error.message);
+        }
         setSubmitting(false);
         return;
       }
 
       if (data.user) {
-        router.prefetch('/today');
-        router.prefetch('/admin');
-
         const { profile: userProfile, error: profileErr } =
-          await getCurrentProfile();
-        await refreshProfile();
+          await fetchProfileByUserId(data.user.id);
 
         const destination =
           !profileErr && userProfile?.role === 'admin' ? '/admin' : '/today';
 
-        router.prefetch(destination);
-        router.replace(destination);
+        if (!hasNavigatedRef.current) {
+          hasNavigatedRef.current = true;
+          router.replace(destination);
+        }
+      } else {
+        setSubmitting(false);
       }
     } catch (err: unknown) {
-      const message =
+      const rawMessage =
         err instanceof Error ? err.message : 'An unexpected error occurred';
-      setErrorMsg(message);
+      const lower = rawMessage.toLowerCase();
+      setErrorMsg(
+        lower.includes('failed to fetch') || lower.includes('fetch failed')
+          ? 'Unable to reach the authentication server. Please check your connection and try again.'
+          : rawMessage
+      );
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="relative w-full min-h-screen bg-[#0F1215] text-[#D9DEE5] overflow-x-hidden flex items-center justify-center p-4 sm:p-6 lg:p-12 selection:bg-[#FF3B30]/30 selection:text-[#D9DEE5]">
+    <div className="relative w-full min-h-screen bg-[var(--tt-bg-intro)] text-[var(--tt-text)] overflow-x-hidden flex items-center justify-center p-4 sm:p-6 lg:p-12 selection:bg-[#FF3B30]/30 selection:text-[var(--tt-text-strong)] transition-colors duration-200">
       {/* Background Hexagon Pattern (inline SVG) */}
-      <svg className="absolute inset-0 w-full h-full pointer-events-none opacity-40">
+      <svg className="absolute inset-0 w-full h-full pointer-events-none opacity-45" aria-hidden="true">
         <defs>
           <pattern
             id="hex-pattern"
@@ -212,7 +261,7 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
           >
             <path
               d="M 40 0 L 20 11.547 L 0 0 L 0 23.094 L 20 34.641 L 40 23.094 Z M 0 34.641 L 20 46.188 L 40 34.641 L 40 57.735 L 20 69.282 L 0 57.735 Z"
-              stroke="#1A1F25"
+              stroke="var(--tt-hex-stroke)"
               strokeWidth="1"
               fill="none"
             />
@@ -222,18 +271,21 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
       </svg>
 
       {/* Soft Signal Red Glow in top right corner */}
-      <div className="absolute -top-32 -right-32 w-[600px] h-[600px] rounded-full bg-[#FF3B30]/[0.06] blur-[140px] pointer-events-none" />
+      <div className="absolute -top-32 -right-32 w-[600px] h-[600px] rounded-full bg-[#FF3B30]/[0.06] blur-[140px] pointer-events-none" aria-hidden="true" />
 
-      {/* Skip Intro Pill (top right) */}
-      {!isSettled && (
-        <button
-          type="button"
-          onClick={() => handleSkip('skip-button')}
-          className="fixed top-5 right-5 z-50 px-3.5 py-1.5 rounded-full bg-[#171A1F]/90 hover:bg-[#1F242B] border border-[#2A3038] text-[11px] font-medium text-[#E6EAF0] tracking-wide transition-all duration-150 active:scale-[0.98] cursor-pointer shadow-lg backdrop-blur-md"
-        >
-          Skip intro →
-        </button>
-      )}
+      {/* Top-right Controls: Theme Toggle & Skip Intro Pill */}
+      <div className="fixed top-5 right-5 z-50 flex items-center gap-2.5">
+        {!isSettled && (
+          <button
+            type="button"
+            onClick={() => handleSkip('skip-button')}
+            className="px-3.5 py-1.5 rounded-full bg-[var(--tt-card-auth)] hover:bg-[var(--tt-surface)] border border-[var(--tt-border-auth)] text-[11px] font-medium text-[var(--tt-text-strong)] tracking-wide transition-all duration-150 active:scale-[0.98] cursor-pointer shadow-lg backdrop-blur-md"
+          >
+            Skip intro →
+          </button>
+        )}
+        <ThemeToggle className="!w-9 !h-9 shadow-lg backdrop-blur-md" />
+      </div>
 
       {/* Main 3-Section Layout */}
       <div
@@ -247,15 +299,15 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
         <div className="flex flex-col items-center md:items-start text-center md:text-left gap-6 max-w-sm">
           {/* Title Block */}
           <div className="intro-title-block space-y-2">
-            <span className="text-[11px] font-semibold tracking-[0.2em] text-[#FF5A4F] uppercase">
+            <span className="text-[11px] font-semibold tracking-[0.2em] text-[var(--tt-accent-text)] uppercase">
               Track, prove, repeat
             </span>
-            <h1 className="font-sans text-4xl sm:text-5xl lg:text-[54px] font-medium leading-[1.08] tracking-[0.03em] text-[#E6EAF0]">
+            <h1 className="font-sans text-4xl sm:text-5xl lg:text-[54px] font-medium leading-[1.08] tracking-[0.03em] text-[var(--tt-text-strong)]">
               Task
               <br />
               Tracker
             </h1>
-            <p className="text-sm sm:text-base text-[#8B94A1] pt-1">
+            <p className="text-sm sm:text-base text-[var(--tt-text-muted)] pt-1">
               Show up every day. Finish what you start.
             </p>
           </div>
@@ -264,12 +316,12 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
           <div className="relative w-[176px] h-[176px] intro-medallion my-2">
             {/* Orbiting dots: 10s linear loop, hidden on mobile */}
             <div className="intro-orbit-ring absolute -inset-3.5 pointer-events-none hidden md:block">
-              <div className="absolute top-0 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-[#FF3B30] shadow-[0_0_8px_#FF3B30]" />
-              <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-[#E6EAF0] shadow-[0_0_8px_#E6EAF0]" />
+              <div className="absolute top-0 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-[var(--tt-accent)] shadow-[0_0_8px_var(--tt-accent)]" />
+              <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-[var(--tt-text-strong)] shadow-[0_0_8px_var(--tt-text-muted)]" />
             </div>
 
             {/* Medallion Disc */}
-            <div className="w-[176px] h-[176px] rounded-full bg-[#171A1F] border border-[#2A3038] shadow-2xl flex flex-col items-center justify-center p-3 select-none">
+            <div className="w-[176px] h-[176px] rounded-full bg-[var(--tt-card)] border border-[var(--tt-border-auth)] shadow-2xl flex flex-col items-center justify-center p-3 select-none">
               {/* 5 by 4 Grid of Small Rounded Squares */}
               <div className="grid grid-cols-5 gap-1.5 p-1">
                 {Array.from({ length: 20 }).map((_, idx) => {
@@ -279,8 +331,8 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
                       key={idx}
                       className={`w-3.5 h-3.5 rounded-[3px] transition-all ${
                         isToday
-                          ? 'bg-[#252A31] intro-today-cell'
-                          : 'bg-[#252A31] intro-streak-cell'
+                          ? 'bg-[var(--tt-surface)] intro-today-cell'
+                          : 'bg-[var(--tt-surface)] intro-streak-cell'
                       }`}
                       style={{
                         ['--cell-idx' as string]: idx,
@@ -289,7 +341,7 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
                   );
                 })}
               </div>
-              <span className="text-[10px] text-[#8B94A1] tracking-wider uppercase font-medium mt-2">
+              <span className="text-[10px] text-[var(--tt-text-muted)] tracking-wider uppercase font-medium mt-2">
                 365 day streak
               </span>
             </div>
@@ -299,9 +351,9 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
         {/* 2. Middle Column: Task Cards & Daily Submission */}
         <div className="flex flex-col gap-3 w-full max-w-[280px]">
           {/* Task 1 */}
-          <div className="intro-task-card intro-task-1 bg-[#1F242B] border border-[#2A3038] rounded-[10px] p-3.5 flex items-center justify-between shadow-lg">
+          <div className="intro-task-card intro-task-1 bg-[var(--tt-card)] border border-[var(--tt-border-auth)] rounded-[10px] p-3.5 flex items-center justify-between shadow-lg">
             <div className="flex items-center gap-3">
-              <div className="intro-check intro-check-1 w-5 h-5 rounded-full border border-[#2A3038] flex items-center justify-center transition-colors">
+              <div className="intro-check intro-check-1 w-5 h-5 rounded-full border border-[var(--tt-border-auth)] flex items-center justify-center transition-colors">
                 <svg
                   className="w-3 h-3 stroke-[2.5]"
                   fill="none"
@@ -315,17 +367,17 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
                   />
                 </svg>
               </div>
-              <span className="text-xs font-medium text-[#E6EAF0]">
+              <span className="text-xs font-medium text-[var(--tt-text-strong)]">
                 Stand-up notes
               </span>
             </div>
-            <span className="text-[10px] text-[#8B94A1]">9:00 AM</span>
+            <span className="text-[10px] text-[var(--tt-text-muted)]">9:00 AM</span>
           </div>
 
           {/* Task 2 */}
-          <div className="intro-task-card intro-task-2 bg-[#1F242B] border border-[#2A3038] rounded-[10px] p-3.5 flex items-center justify-between shadow-lg">
+          <div className="intro-task-card intro-task-2 bg-[var(--tt-card)] border border-[var(--tt-border-auth)] rounded-[10px] p-3.5 flex items-center justify-between shadow-lg">
             <div className="flex items-center gap-3">
-              <div className="intro-check intro-check-2 w-5 h-5 rounded-full border border-[#2A3038] flex items-center justify-center transition-colors">
+              <div className="intro-check intro-check-2 w-5 h-5 rounded-full border border-[var(--tt-border-auth)] flex items-center justify-center transition-colors">
                 <svg
                   className="w-3 h-3 stroke-[2.5]"
                   fill="none"
@@ -339,17 +391,17 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
                   />
                 </svg>
               </div>
-              <span className="text-xs font-medium text-[#E6EAF0]">
+              <span className="text-xs font-medium text-[var(--tt-text-strong)]">
                 Client follow-ups
               </span>
             </div>
-            <span className="text-[10px] text-[#8B94A1]">11:30 AM</span>
+            <span className="text-[10px] text-[var(--tt-text-muted)]">11:30 AM</span>
           </div>
 
           {/* Task 3 */}
-          <div className="intro-task-card intro-task-3 bg-[#1F242B] border border-[#2A3038] rounded-[10px] p-3.5 flex items-center justify-between shadow-lg">
+          <div className="intro-task-card intro-task-3 bg-[var(--tt-card)] border border-[var(--tt-border-auth)] rounded-[10px] p-3.5 flex items-center justify-between shadow-lg">
             <div className="flex items-center gap-3">
-              <div className="intro-check intro-check-3 w-5 h-5 rounded-full border border-[#2A3038] flex items-center justify-center transition-colors">
+              <div className="intro-check intro-check-3 w-5 h-5 rounded-full border border-[var(--tt-border-auth)] flex items-center justify-center transition-colors">
                 <svg
                   className="w-3 h-3 stroke-[2.5]"
                   fill="none"
@@ -363,19 +415,19 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
                   />
                 </svg>
               </div>
-              <span className="text-xs font-medium text-[#E6EAF0]">
+              <span className="text-xs font-medium text-[var(--tt-text-strong)]">
                 Weekly report
               </span>
             </div>
-            <span className="text-[10px] text-[#8B94A1]">2:00 PM</span>
+            <span className="text-[10px] text-[var(--tt-text-muted)]">2:00 PM</span>
           </div>
 
           {/* Daily Submission Card */}
-          <div className="intro-proof-card bg-[#E6EAF0] text-[#0F1215] rounded-[10px] p-3 shadow-xl flex items-center justify-between">
+          <div className="intro-proof-card bg-[var(--tt-cta-bg)] text-[var(--tt-cta-text)] rounded-[10px] p-3 shadow-xl flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-md bg-[#1C1F24] overflow-hidden flex items-center justify-center relative border border-white/20">
+              <div className="w-10 h-10 rounded-md bg-[var(--tt-card)] overflow-hidden flex items-center justify-center relative border border-[var(--tt-border-subtle)]">
                 <svg
-                  className="w-5 h-5 text-[#8B94A1]"
+                  className="w-5 h-5 text-[var(--tt-text-muted)]"
                   fill="none"
                   stroke="currentColor"
                   viewBox="0 0 24 24"
@@ -389,17 +441,17 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
                 </svg>
               </div>
               <div>
-                <p className="text-[11px] font-semibold text-[#0F1215]">
+                <p className="text-[11px] font-semibold">
                   Daily submission
                 </p>
-                <p className="text-[9px] text-[#4A5058]">
+                <p className="text-[9px] opacity-75">
                   Verified daily completion
                 </p>
               </div>
             </div>
             <div className="intro-approved-badge flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#34D399]/20 border border-[#34D399]/40">
               <span className="w-1.5 h-1.5 rounded-full bg-[#34D399]" />
-              <span className="text-[11px] font-bold text-[#059669] tracking-wide">
+              <span className="text-[11px] font-bold text-[#34D399] tracking-wide">
                 Approved
               </span>
             </div>
@@ -407,13 +459,13 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
         </div>
 
         {/* 3. Right Column: Login Card */}
-        <div className="intro-login-card w-full max-w-[380px] bg-[#171A1F]/[0.92] backdrop-blur-[12px] border border-[#2A3038] border-t-2 border-t-[#FF3B30] rounded-[18px] p-6 sm:p-7 shadow-2xl transition-all duration-300">
+        <div className="intro-login-card w-full max-w-[380px] bg-[var(--tt-card-auth)] backdrop-blur-[12px] border border-[var(--tt-border-auth)] border-t-2 border-t-[var(--tt-accent)] rounded-[18px] p-6 sm:p-7 shadow-[var(--tt-shadow-modal)] transition-all duration-300">
           {/* Header */}
           <div className="mb-6 space-y-1">
-            <h2 className="font-serif text-3xl font-light text-[#E6EAF0] tracking-tight">
+            <h2 className="font-serif text-3xl font-light text-[var(--tt-text-strong)] tracking-tight">
               Welcome back
             </h2>
-            <p className="text-xs text-[#8B94A1]">
+            <p className="text-xs text-[var(--tt-text-muted)]">
               Log in to see today&apos;s tasks.
             </p>
           </div>
@@ -421,8 +473,8 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
           {/* Form */}
           <form onSubmit={handleSubmit} className="space-y-4">
             {errorMsg && (
-              <p className="text-xs text-[#FF3B30] flex items-center gap-1.5 p-2 rounded-lg bg-[#FF3B30]/10 border border-[#FF3B30]/30">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#FF3B30]" />
+              <p className="text-xs text-[var(--tt-accent)] flex items-center gap-1.5 p-2 rounded-lg bg-[#FF3B30]/10 border border-[#FF3B30]/30">
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)]" />
                 <span>{errorMsg}</span>
               </p>
             )}
@@ -431,7 +483,7 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
             <div>
               <label
                 htmlFor="login-email"
-                className="block text-xs font-medium text-[#8B94A1] mb-1.5"
+                className="block text-xs font-medium text-[var(--tt-text-muted)] mb-1.5"
               >
                 Email address
               </label>
@@ -447,18 +499,30 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="name@example.com"
-                className="block w-full min-h-[44px] rounded-xl border border-[#2A3038] bg-[#1F242B] px-3.5 py-2.5 text-xs text-[#E6EAF0] placeholder-[#8B94A1]/40 shadow-xs focus:border-[#FF3B30] focus:outline-none focus:ring-2 focus:ring-[#FF3B30]/40 focus:shadow-[0_0_12px_rgba(255,59,48,0.25)] transition-colors"
+                className="block w-full min-h-[44px] rounded-xl border border-[var(--tt-border-auth)] bg-[var(--tt-surface)] px-3.5 py-2.5 text-xs text-[var(--tt-text-strong)] placeholder-[var(--tt-text-muted)]/50 shadow-xs focus:border-[var(--tt-accent)] focus:outline-none focus:ring-2 focus:ring-[#FF3B30]/40 focus:shadow-[0_0_12px_rgba(255,59,48,0.25)] transition-colors"
               />
             </div>
 
-            {/* Password Field with Show/Hide Toggle */}
+            {/* Password Field with Show/Hide Toggle and Forgot Password Link */}
             <div>
-              <label
-                htmlFor="login-password"
-                className="block text-xs font-medium text-[#8B94A1] mb-1.5"
-              >
-                Password
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  htmlFor="login-password"
+                  className="block text-xs font-medium text-[var(--tt-text-muted)]"
+                >
+                  Password
+                </label>
+                <Link
+                  href={
+                    email.trim()
+                      ? `/forgot-password?email=${encodeURIComponent(email.trim())}`
+                      : '/forgot-password'
+                  }
+                  className="text-[11px] font-medium text-[var(--tt-accent-text)] hover:text-[var(--tt-accent)] hover:underline underline-offset-2 transition-colors"
+                >
+                  Forgot password?
+                </Link>
+              </div>
               <div className="relative">
                 <input
                   id="login-password"
@@ -470,12 +534,12 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="block w-full min-h-[44px] rounded-xl border border-[#2A3038] bg-[#1F242B] px-3.5 py-2.5 pr-10 text-xs text-[#E6EAF0] placeholder-[#8B94A1]/40 shadow-xs focus:border-[#FF3B30] focus:outline-none focus:ring-2 focus:ring-[#FF3B30]/40 focus:shadow-[0_0_12px_rgba(255,59,48,0.25)] transition-colors"
+                  className="block w-full min-h-[44px] rounded-xl border border-[var(--tt-border-auth)] bg-[var(--tt-surface)] px-3.5 py-2.5 pr-10 text-xs text-[var(--tt-text-strong)] placeholder-[var(--tt-text-muted)]/50 shadow-xs focus:border-[var(--tt-accent)] focus:outline-none focus:ring-2 focus:ring-[#FF3B30]/40 focus:shadow-[0_0_12px_rgba(255,59,48,0.25)] transition-colors"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#8B94A1] hover:text-[#E6EAF0] focus:outline-none transition-colors cursor-pointer z-10"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[var(--tt-text-muted)] hover:text-[var(--tt-text-strong)] focus:outline-none transition-colors cursor-pointer z-10"
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                   title={showPassword ? 'Hide password' : 'Show password'}
                 >
@@ -523,11 +587,11 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[44px] rounded-full bg-[#E6EAF0] text-[#0F1215] text-xs font-semibold hover:bg-white active:scale-[0.98] disabled:opacity-60 transition-all duration-150 shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full min-h-[44px] rounded-full bg-[var(--tt-cta-bg)] text-[var(--tt-cta-text)] text-xs font-semibold hover:bg-[var(--tt-cta-hover)] active:scale-[0.98] disabled:opacity-60 transition-all duration-150 shadow-md flex items-center justify-center gap-2 cursor-pointer"
               >
                 {submitting ? (
                   <>
-                    <span className="w-4 h-4 border-2 border-[#0F1215]/30 border-t-[#0F1215] rounded-full animate-spin" />
+                    <span className="w-4 h-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
                     <span>Logging in...</span>
                   </>
                 ) : (
@@ -538,7 +602,7 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
 
             {/* Admin notice */}
             <div className="pt-1 text-center">
-              <p className="text-xs text-[#8B94A1]">
+              <p className="text-xs text-[var(--tt-text-muted)]">
                 No account? Ask your admin to add you.
               </p>
             </div>
@@ -548,7 +612,7 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
               <button
                 type="button"
                 onClick={handleReplayIntro}
-                className="text-[11px] text-[#8B94A1] hover:text-[#E6EAF0] underline underline-offset-2 transition-colors cursor-pointer"
+                className="text-[11px] text-[var(--tt-text-muted)] hover:text-[var(--tt-text-strong)] underline underline-offset-2 transition-colors cursor-pointer"
               >
                 Replay intro
               </button>
