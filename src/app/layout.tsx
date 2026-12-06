@@ -1,8 +1,9 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Cormorant_Garamond, Inter } from 'next/font/google';
 import './globals.css';
 import { AuthProvider } from '@/context/auth-context';
 import { ThemeProvider } from '@/context/theme-context';
+import { buildStructuredDataJsonLd, getSiteUrl, SEO_CONFIG } from '@/lib/seo';
 
 const cormorant = Cormorant_Garamond({
   variable: '--font-cormorant',
@@ -17,9 +18,59 @@ const inter = Inter({
   display: 'swap',
 });
 
+const siteUrl = getSiteUrl();
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#F5F6F8' },
+    { media: '(prefers-color-scheme: dark)', color: '#0F1215' },
+  ],
+};
+
 export const metadata: Metadata = {
-  title: 'Task Tracker — Show up every day',
-  description: 'Finish your list, show up every day, and keep your 365-day streak going.',
+  metadataBase: new URL(siteUrl),
+  applicationName: SEO_CONFIG.name,
+  title: {
+    default: SEO_CONFIG.title,
+    template: `%s | ${SEO_CONFIG.name}`,
+  },
+  description: SEO_CONFIG.description,
+  keywords: [...SEO_CONFIG.keywords],
+  authors: [{ name: SEO_CONFIG.name, url: siteUrl }],
+  creator: SEO_CONFIG.name,
+  publisher: SEO_CONFIG.name,
+  alternates: {
+    canonical: '/',
+  },
+  openGraph: {
+    type: 'website',
+    locale: 'en_US',
+    url: siteUrl,
+    siteName: SEO_CONFIG.name,
+    title: SEO_CONFIG.title,
+    description: SEO_CONFIG.description,
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: SEO_CONFIG.title,
+    description: SEO_CONFIG.description,
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      'max-video-preview': -1,
+      'max-image-preview': 'large',
+      'max-snippet': -1,
+    },
+  },
+  verification: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION
+    ? { google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION }
+    : undefined,
 };
 
 const COLOR_SCHEME_INIT_SCRIPT = `try{var m=document.querySelector('meta[name="color-scheme"]');if(m){var s=localStorage.getItem('color-scheme');m.content=(s==='light'||s==='dark')?s:'light dark';}}catch(e){}`;
@@ -42,6 +93,12 @@ export default function RootLayout({
         />
         <script
           dangerouslySetInnerHTML={{ __html: COLOR_SCHEME_INIT_SCRIPT }}
+        />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(buildStructuredDataJsonLd()),
+          }}
         />
       </head>
       <body className="min-h-full flex flex-col font-sans">
