@@ -52,9 +52,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loadProfileForUser = useCallback(
     async (sessionUser: User, seq: number, isMountedCheck: () => boolean) => {
       try {
-        const { profile: currentProfile } = await fetchProfileByUserId(
-          sessionUser.id
-        );
+        const { profile: initialProfile, error: profileErr } =
+          await fetchProfileByUserId(sessionUser.id);
+        let currentProfile = initialProfile;
+        // Retry once on transient network failures during hard page reloads
+        if (!currentProfile && profileErr && isMountedCheck() && requestSeqRef.current === seq) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          if (!isMountedCheck() || requestSeqRef.current !== seq) return;
+          const retry = await fetchProfileByUserId(sessionUser.id);
+          currentProfile = retry.profile;
+        }
         if (!isMountedCheck() || requestSeqRef.current !== seq) return;
         setUser(sessionUser);
         setProfile(currentProfile);

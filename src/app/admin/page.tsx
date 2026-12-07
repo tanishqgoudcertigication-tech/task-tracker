@@ -1044,7 +1044,8 @@ function AdminContent() {
                                         </svg>
                                       )}
                                     </button>
-                                    {meta.submission.task_status?.some((item) => !item.done) && (
+                                    {Array.isArray(meta.submission.task_status) &&
+                                      meta.submission.task_status.some((item) => !item.done) && (
                                       <span
                                         title="Reason given"
                                         className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--tt-accent)] border border-[var(--tt-card)] shadow-[0_0_4px_var(--tt-accent)] pointer-events-auto z-10"
@@ -1099,7 +1100,7 @@ function AdminContent() {
                   <span className="text-[10px] tracking-wider uppercase font-semibold text-[var(--tt-text-muted)] block">
                     Task Breakdown
                   </span>
-                  {reviewTarget.submission.task_status &&
+                  {Array.isArray(reviewTarget.submission.task_status) &&
                     reviewTarget.submission.task_status.length > 0 && (
                       <span className="text-xs text-[var(--tt-text-muted)] font-medium px-2.5 py-0.5 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)]">
                         {
@@ -1110,7 +1111,7 @@ function AdminContent() {
                     )}
                 </div>
 
-                {reviewTarget.submission.task_status &&
+                {Array.isArray(reviewTarget.submission.task_status) &&
                 reviewTarget.submission.task_status.length > 0 ? (
                   <ul className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
                     {reviewTarget.submission.task_status.map((item) => {

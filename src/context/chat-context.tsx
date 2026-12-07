@@ -92,6 +92,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const lastTypingSentRef = useRef<Record<string, number>>({});
   const activeChannelRef = useRef(activeChannelId);
   const chatVisibleRef = useRef(false);
+  const myNameRef = useRef(profile?.name || user?.email || 'Teammate');
+
+  useEffect(() => {
+    myNameRef.current = profile?.name || user?.email || 'Teammate';
+  }, [profile?.name, user?.email]);
 
   useEffect(() => {
     activeChannelRef.current = activeChannelId;
@@ -273,17 +278,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!currentUserId) return;
 
-    const myName = profile?.name || user?.email || 'Teammate';
-
     const presenceChannel = supabase.channel('tt-presence', {
       config: { presence: { key: currentUserId } },
     });
 
     const syncPresence = () => {
-      const state = presenceChannel.presenceState<{ userId?: string }>();
-      const online = new Set<string>(Object.keys(state));
-      online.add(currentUserId);
-      setOnlineUserIds(online);
+      try {
+        const state = presenceChannel.presenceState<{ userId?: string }>();
+        const online = new Set<string>(Object.keys(state));
+        online.add(currentUserId);
+        setOnlineUserIds(online);
+      } catch {
+        // Ignore transient presence state reads during reload
+      }
     };
 
     presenceChannel
@@ -292,11 +299,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       .on('presence', { event: 'leave' }, syncPresence)
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
-          await presenceChannel.track({
-            userId: currentUserId,
-            name: myName,
-            onlineAt: new Date().toISOString(),
-          });
+          try {
+            await presenceChannel.track({
+              userId: currentUserId,
+              name: myNameRef.current,
+              onlineAt: new Date().toISOString(),
+            });
+          } catch {
+            // Ignore transient track failures on unload/reload
+          }
         }
       });
 
@@ -373,7 +384,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       void supabase.removeChannel(teamChannel);
       void supabase.removeChannel(inboxChannel);
     };
-  }, [currentUserId, profile?.name, user?.email, handleIncomingMessage]);
+  }, [currentUserId, handleIncomingMessage]);
 
   // Keep active visible thread synced with server fallback polling (4s when open)
   useEffect(() => {

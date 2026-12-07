@@ -88,12 +88,13 @@ export function NotificationBellDropdown() {
   const router = useRouter();
   const pathname = usePathname();
   const { user, profile } = useAuth();
+  const currentUserId = user?.id ?? null;
   const isAdmin = profile?.role === 'admin';
 
   const [initialCache] = useState(() => {
-    if (!user?.id) return null;
+    if (!currentUserId) return null;
     return getCachedValue<NotificationItem[]>(
-      `${user.id}:notifications:${isAdmin ? 'admin' : 'tm'}`
+      `${currentUserId}:notifications:${isAdmin ? 'admin' : 'tm'}`
     );
   });
   const [isOpen, setIsOpen] = useState(false);
@@ -104,12 +105,20 @@ export function NotificationBellDropdown() {
   const [liveToasts, setLiveToasts] = useState<AssignedTaskNotification[]>([]);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [toastPaused, setToastPaused] = useState(false);
-  const [notifPermission, setNotifPermission] = useState<BrowserNotifPermission>(() => {
-    if (typeof window === 'undefined' || typeof Notification === 'undefined') {
-      return 'unsupported';
-    }
-    return Notification.permission;
-  });
+  const [notifPermission, setNotifPermission] = useState<BrowserNotifPermission>('unsupported');
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (typeof window !== 'undefined' && typeof Notification !== 'undefined') {
+        setNotifPermission(Notification.permission);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -148,20 +157,16 @@ export function NotificationBellDropdown() {
     }) | null;
     if (!el) return;
 
-    if (liveToasts.length > 0) {
-      if (typeof el.showPopover === 'function' && !el.matches(':popover-open')) {
-        try {
+    try {
+      if (liveToasts.length > 0) {
+        if (typeof el.showPopover === 'function' && !el.matches(':popover-open')) {
           el.showPopover();
-        } catch {
-          // Ignore environments without top-layer popover support
         }
-      }
-    } else if (typeof el.hidePopover === 'function' && el.matches(':popover-open')) {
-      try {
+      } else if (typeof el.hidePopover === 'function' && el.matches(':popover-open')) {
         el.hidePopover();
-      } catch {
-        // Ignore
       }
+    } catch {
+      // Ignore environments without top-layer popover or :popover-open selector support
     }
   }, [liveToasts]);
 
@@ -178,8 +183,7 @@ export function NotificationBellDropdown() {
 
   // Listen for task changes triggered locally or via Supabase Realtime
   useEffect(() => {
-    if (!user) return;
-    const currentUserId = user.id;
+    if (!currentUserId) return;
 
     const triggerLiveRefresh = () => {
       invalidateCachePrefixes(['notifications:']);
@@ -211,7 +215,7 @@ export function NotificationBellDropdown() {
       window.removeEventListener('tasks-updated', triggerLiveRefresh);
       void supabase.removeChannel(channel);
     };
-  }, [user]);
+  }, [currentUserId]);
 
   // Refreshes:
   // 1. When the page loads
@@ -219,14 +223,14 @@ export function NotificationBellDropdown() {
   // 3. When tasks are inserted/updated locally or via Realtime
   // 4. Every 30 seconds
   useEffect(() => {
-    if (!user) return;
+    if (!currentUserId) return;
+    const uid: string = currentUserId;
 
-    const currentUserId = user.id;
     let active = true;
-    const cacheKey = `${currentUserId}:notifications:${isAdmin ? 'admin' : 'tm'}`;
+    const cacheKey = `${uid}:notifications:${isAdmin ? 'admin' : 'tm'}`;
 
-    if (snapshotUserIdRef.current !== currentUserId) {
-      snapshotUserIdRef.current = currentUserId;
+    if (snapshotUserIdRef.current !== uid) {
+      snapshotUserIdRef.current = uid;
       snapshotReadyRef.current = false;
       knownTaskIdsRef.current = new Set();
     }
@@ -235,12 +239,12 @@ export function NotificationBellDropdown() {
       try {
         const todayIST = getTodayIST();
         const thirtyDaysAhead = shiftDateIST(30);
-        const seenState = loadSeenTaskIds(currentUserId);
+        const seenState = loadSeenTaskIds(uid);
 
         const processAssignedTasks = (assignedTasks: Task[]): NotificationItem[] => {
           const assignedNotes = buildAssignedTaskNotifications(
             assignedTasks,
-            currentUserId,
+            uid,
             todayIST,
             seenState.ids,
             12
@@ -312,7 +316,7 @@ export function NotificationBellDropdown() {
               .eq('status', 'pending')
               .order('date', { ascending: false })
               .limit(20),
-            fetchAssignedTasksForUser(currentUserId, todayIST, thirtyDaysAhead),
+            fetchAssignedTasksForUser(uid, todayIST, thirtyDaysAhead),
           ]);
 
           if (subsRes.error) throw subsRes.error;
@@ -352,7 +356,7 @@ export function NotificationBellDropdown() {
           const threeDaysAgo = shiftDateIST(-3);
 
           const [assignedTasks, subsRes] = await Promise.all([
-            fetchAssignedTasksForUser(currentUserId, todayIST, thirtyDaysAhead),
+            fetchAssignedTasksForUser(uid, todayIST, thirtyDaysAhead),
             supabase
               .from('submissions')
               .select('id, user_id, date, status, task_status')
@@ -449,7 +453,7 @@ export function NotificationBellDropdown() {
       active = false;
       clearInterval(interval);
     };
-  }, [user, isAdmin, refreshKey, router]);
+  }, [currentUserId, isAdmin, refreshKey, router]);
 
   // When panel opens: refresh data
   const handleToggle = () => {
