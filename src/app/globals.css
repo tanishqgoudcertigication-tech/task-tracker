@@ -763,3 +763,20 @@ body {
     background-color: var(--tt-accent) !important;
   }
 }
+
+/* Native <dialog> modal scroll containment and themed backdrop */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: var(--tt-overlay);
+  backdrop-filter: blur(4px);
+}
+
+/* Initial scroll anchor on latest chat message */
+.tt-chat-latest-msg {
+  scroll-initial-target: nearest;
+}

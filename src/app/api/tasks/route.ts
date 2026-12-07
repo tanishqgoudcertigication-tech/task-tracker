@@ -240,11 +240,31 @@ export async function POST(request: Request) {
         ? body.photoPath.trim()
         : null;
 
-    // Optional batch import (CSV rows)
+    // Optional batch import (CSV rows for admins, OR giver-validated summarized batch for any user)
     if (Array.isArray(body.tasks)) {
-      if (profile?.role !== 'admin') {
+      const isCsvSource = body.source === 'csv';
+      const confirmedByGiver = body.confirmedByGiver === true;
+      const isAdmin = profile?.role === 'admin';
+
+      if (isCsvSource && !isAdmin) {
         return NextResponse.json({ error: 'Only admins can bulk import CSV tasks.' }, { status: 403 });
       }
+      if (!isAdmin && !confirmedByGiver) {
+        return NextResponse.json(
+          { error: 'Please validate and confirm the summarized tasks before assigning.' },
+          { status: 400 }
+        );
+      }
+      if (!isAdmin && body.tasks.length > 50) {
+        return NextResponse.json(
+          { error: 'Teammates can assign up to 50 validated tasks per batch.' },
+          { status: 400 }
+        );
+      }
+      if (rawPhotoPath && !isSafeProofPath(rawPhotoPath)) {
+        return NextResponse.json({ error: 'Invalid photo storage path.' }, { status: 400 });
+      }
+
       const batchRows: Array<{ date: string; title: string; assigned_to: string | null }> = [];
       for (const item of body.tasks) {
         const d = typeof item?.date === 'string' ? item.date.trim() : '';
@@ -253,14 +273,33 @@ export async function POST(request: Request) {
           ? item.assigned_to.trim()
           : null;
         if (!isValidIsoDate(d) || !t) {
-          return NextResponse.json({ error: 'Each imported task requires a valid date and title.' }, { status: 400 });
+          return NextResponse.json({ error: 'Each task requires a valid YYYY-MM-DD date and title.' }, { status: 400 });
         }
         batchRows.push({ date: d, title: t, assigned_to: a });
       }
       if (batchRows.length === 0) {
         return NextResponse.json({ error: 'No tasks provided.' }, { status: 400 });
       }
+
       const supabaseAdmin = getSupabaseAdmin();
+
+      // Verify any targeted assignees exist when assigning a giver-validated batch
+      if (!isCsvSource) {
+        const uniqueAssignees = Array.from(
+          new Set(batchRows.map((r) => r.assigned_to).filter((v): v is string => Boolean(v)))
+        );
+        for (const assigneeId of uniqueAssignees) {
+          const { data: assignee, error: assigneeError } = await supabaseAdmin
+            .from('profiles')
+            .select('id')
+            .eq('id', assigneeId)
+            .single();
+          if (assigneeError || !assignee) {
+            return NextResponse.json({ error: 'One or more selected assignees do not exist.' }, { status: 400 });
+          }
+        }
+      }
+
       const insertedAll: Array<{ id: string; date: string; title: string; assigned_to: string | null }> = [];
       for (let i = 0; i < batchRows.length; i += 500) {
         const slice = batchRows.slice(i, i + 500);
@@ -273,16 +312,38 @@ export async function POST(request: Request) {
         }
         if (rows) insertedAll.push(...rows);
       }
+
+      const assignerName = profile?.name || user.email || null;
       await writeTaskMetadata(
         supabaseAdmin,
         insertedAll.map((r) => r.id),
         {
-          photoPath: null,
+          photoPath: rawPhotoPath,
           assignedBy: user.id,
-          assignedByName: profile?.name || user.email || null,
+          assignedByName: assignerName,
         }
       );
-      return NextResponse.json({ tasks: insertedAll, count: insertedAll.length }, { status: 201 });
+
+      let signedUrl: string | null = null;
+      if (rawPhotoPath) {
+        const { data: signedData } = await supabaseAdmin.storage
+          .from(PROOFS_BUCKET)
+          .createSignedUrl(rawPhotoPath, 3600);
+        signedUrl = signedData?.signedUrl ?? null;
+      }
+
+      const enrichedBatch = insertedAll.map((t) => ({
+        ...t,
+        photo_path: rawPhotoPath,
+        photo_url: signedUrl,
+        assigned_by: user.id,
+        assigned_by_name: assignerName,
+      }));
+
+      return NextResponse.json(
+        { tasks: enrichedBatch, count: enrichedBatch.length },
+        { status: 201 }
+      );
     }
 
     if (!title) {

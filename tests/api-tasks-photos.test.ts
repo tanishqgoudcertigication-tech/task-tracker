@@ -341,4 +341,83 @@ describe('open task assignment & task/completion photo APIs', () => {
     );
     expect(creatorDelete.status).toBe(200);
   });
+
+  it('POST /api/tasks requires giver confirmation for summarized task batches and rejects CSV from teammates', async () => {
+    getUserMock.mockResolvedValue({
+      data: { user: { id: 'tm-1', email: 'tm1@example.com' } },
+      error: null,
+    });
+    profileSingleMock.mockResolvedValue({
+      data: { id: 'tm-1', name: 'Teammate One', role: 'teammate', email: 'tm1@example.com' },
+      error: null,
+    });
+
+    const { POST } = await import('@/app/api/tasks/route');
+
+    // CSV import rejected for teammates
+    const csvRes = await POST(
+      new Request('http://localhost:3000/api/tasks', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-tm-jwt',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          source: 'csv',
+          tasks: [{ date: '2026-12-07', title: 'Task A', assigned_to: null }],
+        }),
+      })
+    );
+    expect(csvRes.status).toBe(403);
+
+    // Unconfirmed batch rejected until validated by giver
+    const unconfirmedRes = await POST(
+      new Request('http://localhost:3000/api/tasks', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-tm-jwt',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          source: 'summarizer',
+          tasks: [{ date: '2026-12-07', title: 'Task A', assigned_to: null }],
+        }),
+      })
+    );
+    expect(unconfirmedRes.status).toBe(400);
+
+    // Validated & confirmed batch succeeds cleanly
+    taskSelectSingleMock.mockResolvedValueOnce({ data: { id: 'admin-1' }, error: null });
+    tasksInsertSelectMock.mockResolvedValueOnce({
+      data: [
+        { id: 't-1', date: '2026-12-07', title: 'Inspect inventory', assigned_to: 'admin-1' },
+        { id: 't-2', date: '2026-12-07', title: 'Update shift log', assigned_to: null },
+      ],
+      error: null,
+    });
+
+    const confirmedRes = await POST(
+      new Request('http://localhost:3000/api/tasks', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-tm-jwt',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          source: 'summarizer',
+          confirmedByGiver: true,
+          tasks: [
+            { date: '2026-12-07', title: 'Inspect inventory', assigned_to: 'admin-1' },
+            { date: '2026-12-07', title: 'Update shift log', assigned_to: null },
+          ],
+        }),
+      })
+    );
+    const confirmedBody = await confirmedRes.json();
+
+    expect(confirmedRes.status).toBe(201);
+    expect(confirmedBody.count).toBe(2);
+    expect(confirmedBody.tasks[0].assigned_by).toBe('tm-1');
+    expect(confirmedBody.tasks[1].assigned_to).toBeNull();
+  });
 });

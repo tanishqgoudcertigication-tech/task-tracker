@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/context/auth-context';
 import { NotificationBellDropdown } from '@/components/ui/notifications-dropdown';
+import { QuickChatHeaderButton } from '@/components/ui/quick-chat-widget';
 import { ThemeSelector, ThemeToggle } from '@/components/ui/theme-toggle';
 
 interface DashboardShellProps {
@@ -21,6 +22,7 @@ const ADMIN_NAV = [
   { label: 'Tasks', href: '/admin/tasks' },
   { label: 'Progress', href: '/progress' },
   { label: 'Team', href: '/admin/team' },
+  { label: 'Chat', href: '/chat' },
   { label: 'Reports', href: '/admin/reports' },
 ];
 
@@ -28,6 +30,7 @@ const TEAMMATE_NAV = [
   { label: 'Today', href: '/today' },
   { label: 'Assign', href: '/assign' },
   { label: 'Progress', href: '/progress' },
+  { label: 'Chat', href: '/chat' },
   { label: 'Calendar', href: '/calendar' },
 ];
 
@@ -77,9 +80,10 @@ export function DashboardShell({
             </span>
           </Link>
 
-          {/* Mobile theme toggle, bell & avatar on right of logo row */}
+          {/* Mobile theme toggle, quick chat, bell & avatar on right of logo row */}
           <div className="flex items-center gap-2 md:hidden">
             <ThemeToggle />
+            <QuickChatHeaderButton />
             <NotificationBellDropdown />
             <button
               type="button"
@@ -150,6 +154,9 @@ export function DashboardShell({
 
           {/* Theme Switcher Button */}
           <ThemeToggle />
+
+          {/* Immediate Team & Direct Chat Button */}
+          <QuickChatHeaderButton />
 
           {/* Notification Bell with red badge & dropdown */}
           <NotificationBellDropdown />

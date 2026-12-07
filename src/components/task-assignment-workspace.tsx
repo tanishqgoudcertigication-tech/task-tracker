@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useId } from 'react';
+import React, { useState, useEffect, useMemo, useId, useRef } from 'react';
 import { DashboardShell } from '@/components/ui/dashboard-shell';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,12 @@ import { useAuth } from '@/context/auth-context';
 import { supabase, Profile } from '@/lib/supabase';
 import { type TaskWithProgress } from '@/lib/task-progress';
 import { uploadTaskPhoto } from '@/lib/photos';
+import {
+  summarizeAndPlanTasks,
+  rebuildTaskSummary,
+  type SummarizedTaskPlan,
+  type SummarizedTaskItem,
+} from '@/lib/task-summarizer';
 import { getCachedValue, setCachedValue, invalidateCachePrefixes } from '@/lib/client-cache';
 import {
   getTodayIST,
@@ -52,8 +58,8 @@ export function TaskAssignmentWorkspace({
   // Search filter
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Active tab: 'single' | 'csv' (CSV shown only for admins)
-  const [activeTab, setActiveTab] = useState<'single' | 'csv'>('single');
+  // Active tab: 'single' | 'summarize' | 'csv' (CSV shown only for admins)
+  const [activeTab, setActiveTab] = useState<'single' | 'summarize' | 'csv'>('single');
 
   // Form state: Add task
   const [taskDate, setTaskDate] = useState(() => getTodayIST());
@@ -61,6 +67,21 @@ export function TaskAssignmentWorkspace({
   const [taskAssignee, setTaskAssignee] = useState<string>(''); // '' = Everyone
   const [repeatDaily, setRepeatDaily] = useState(false);
   const [repeatDays, setRepeatDays] = useState<number>(365);
+
+  // Summarize & Validate brief state
+  const [briefText, setBriefText] = useState('');
+  const [briefDefaultDate, setBriefDefaultDate] = useState(() => getTodayIST());
+  const [briefFallbackAssignee, setBriefFallbackAssignee] = useState<string>('');
+  const [summarizeError, setSummarizeError] = useState<string | null>(null);
+  const [summarizeSuccess, setSummarizeSuccess] = useState<string | null>(null);
+  const [draftPlan, setDraftPlan] = useState<SummarizedTaskPlan | null>(null);
+  const [validationOpen, setValidationOpen] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [validationSubmitted, setValidationSubmitted] = useState(false);
+  const [confirmingBatch, setConfirmingBatch] = useState(false);
+
+  const briefTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const validationDialogRef = useRef<HTMLDialogElement>(null);
 
   // Assignment photo state
   const [selectedPhotoFile, setSelectedPhotoFile] = useState<File | null>(null);
@@ -376,6 +397,7 @@ export function TaskAssignmentWorkspace({
       setRepeatDaily(false);
       clearSelectedPhoto();
       invalidateCachePrefixes(['tasks:', 'tasks-progress:', 'today:', 'calendar:', 'admin:', 'reports:', 'notifications:']);
+      window.dispatchEvent(new CustomEvent('tasks-updated'));
       setRefreshKey((k) => k + 1);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to create task.';
@@ -428,6 +450,7 @@ export function TaskAssignmentWorkspace({
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
+          source: 'csv',
           tasks: csvRows.map((r) => ({
             date: r.date,
             title: r.title,
@@ -443,12 +466,182 @@ export function TaskAssignmentWorkspace({
       setCsvRows([]);
       setCsvHasErrors(false);
       invalidateCachePrefixes(['tasks:', 'tasks-progress:', 'today:', 'calendar:', 'admin:', 'reports:', 'notifications:']);
+      window.dispatchEvent(new CustomEvent('tasks-updated'));
       setRefreshKey((k) => k + 1);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'CSV import failed.';
       setCsvErrorSummary(msg);
     } finally {
       setImportingCsv(false);
+    }
+  };
+
+  // Keep native <dialog> top-layer state synchronized with validationOpen
+  useEffect(() => {
+    const dialogEl = validationDialogRef.current;
+    if (!dialogEl) return;
+
+    if (validationOpen) {
+      if (!dialogEl.open && typeof dialogEl.showModal === 'function') {
+        dialogEl.showModal();
+      }
+    } else if (dialogEl.open) {
+      dialogEl.close();
+    }
+  }, [validationOpen]);
+
+  const handleSummarizeBrief = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSummarizeError(null);
+    setSummarizeSuccess(null);
+    setValidationError(null);
+    setValidationSubmitted(false);
+
+    if (!briefText.trim()) {
+      setSummarizeError('Please paste or type the task instructions to summarize.');
+      briefTextareaRef.current?.focus();
+      return;
+    }
+
+    const plan = summarizeAndPlanTasks({
+      rawText: briefText,
+      members,
+      defaultDate: briefDefaultDate,
+      defaultAssigneeId: briefFallbackAssignee || null,
+      giverId: profile?.id ?? null,
+    });
+
+    if (plan.items.length === 0) {
+      setSummarizeError('Could not extract actionable tasks from that text. Try separating items onto lines.');
+      briefTextareaRef.current?.focus();
+      return;
+    }
+
+    setDraftPlan(plan);
+    setValidationOpen(true);
+  };
+
+  const updateDraftItem = (
+    localId: string,
+    patch: Partial<Pick<SummarizedTaskItem, 'title' | 'assignedTo' | 'date' | 'included'>>
+  ) => {
+    setDraftPlan((prev) => {
+      if (!prev) return prev;
+      const updatedItems = prev.items.map((item) => {
+        if (item.localId !== localId) return item;
+        const nextAssignedTo =
+          patch.assignedTo !== undefined ? patch.assignedTo : item.assignedTo;
+        const matchedMember = nextAssignedTo ? membersById[nextAssignedTo] : null;
+        const nextAssignedLabel =
+          patch.assignedTo !== undefined
+            ? matchedMember
+              ? matchedMember.name || matchedMember.email || 'Member'
+              : 'Everyone'
+            : item.assignedLabel;
+
+        return {
+          ...item,
+          ...patch,
+          assignedTo: nextAssignedTo,
+          assignedLabel: nextAssignedLabel,
+          matchConfidence:
+            patch.assignedTo !== undefined ? 'matched' : item.matchConfidence,
+        };
+      });
+      return rebuildTaskSummary(updatedItems, prev.sourceWordCount);
+    });
+    setValidationError(null);
+  };
+
+  const addManualDraftRow = () => {
+    setDraftPlan((prev) => {
+      if (!prev) return prev;
+      const nextMember = briefFallbackAssignee ? membersById[briefFallbackAssignee] : null;
+      const newItem: SummarizedTaskItem = {
+        localId: `draft-custom-${Date.now()}`,
+        title: '',
+        sourceText: 'Added during validation',
+        assignedTo: briefFallbackAssignee || null,
+        assignedLabel: nextMember ? nextMember.name || nextMember.email || 'Member' : 'Everyone',
+        matchConfidence: 'matched',
+        date: briefDefaultDate,
+        included: true,
+      };
+      return rebuildTaskSummary([...prev.items, newItem], prev.sourceWordCount);
+    });
+  };
+
+  const handleConfirmValidatedBatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draftPlan) return;
+    setValidationSubmitted(true);
+    setValidationError(null);
+
+    const activeRows = draftPlan.items.filter((i) => i.included);
+    if (activeRows.length === 0) {
+      setValidationError('Select at least one task to assign.');
+      return;
+    }
+
+    const blankRow = activeRows.find((r) => !r.title.trim());
+    if (blankRow) {
+      setValidationError('Every selected task needs a clear title before assigning.');
+      const targetInput = validationDialogRef.current?.querySelector<HTMLInputElement>(
+        `[data-draft-title="${blankRow.localId}"]`
+      );
+      targetInput?.focus();
+      return;
+    }
+
+    setConfirmingBatch(true);
+    try {
+      const token = await getAccessToken();
+      if (!token) throw new Error('Your session expired. Please sign in again.');
+
+      let uploadedPhotoPath: string | null = null;
+      if (selectedPhotoFile) {
+        const uploadResult = await uploadTaskPhoto(selectedPhotoFile, 'assigned', token);
+        uploadedPhotoPath = uploadResult.path;
+      }
+
+      const res = await fetch('/api/tasks', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          source: 'summarizer',
+          confirmedByGiver: true,
+          batchSummary: draftPlan.overview,
+          photoPath: uploadedPhotoPath,
+          tasks: activeRows.map((r) => ({
+            date: r.date,
+            title: r.title.trim(),
+            assigned_to: r.assignedTo,
+          })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to assign validated tasks.');
+
+      const assignedCount = data.count ?? activeRows.length;
+      setSummarizeSuccess(
+        `Validated & assigned ${assignedCount} ${assignedCount === 1 ? 'task' : 'tasks'}: ${draftPlan.overview}`
+      );
+      setBriefText('');
+      setDraftPlan(null);
+      setValidationOpen(false);
+      setValidationSubmitted(false);
+      clearSelectedPhoto();
+      invalidateCachePrefixes(['tasks:', 'tasks-progress:', 'today:', 'calendar:', 'admin:', 'reports:', 'notifications:']);
+      window.dispatchEvent(new CustomEvent('tasks-updated'));
+      setRefreshKey((k) => k + 1);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to assign validated tasks.';
+      setValidationError(msg);
+    } finally {
+      setConfirmingBatch(false);
     }
   };
 
@@ -473,6 +666,7 @@ export function TaskAssignmentWorkspace({
         setCurrentPage((p) => p - 1);
       }
       invalidateCachePrefixes(['tasks:', 'tasks-progress:', 'today:', 'calendar:', 'admin:', 'reports:', 'notifications:']);
+      window.dispatchEvent(new CustomEvent('tasks-updated'));
       setRefreshKey((k) => k + 1);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to delete task.';
@@ -539,19 +733,30 @@ export function TaskAssignmentWorkspace({
               </p>
             </div>
 
-            {isAdminView && (
-              <div className="flex items-center p-1 bg-[var(--tt-surface)] rounded-xl border border-[var(--tt-border-subtle)] self-start">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('single')}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                    activeTab === 'single'
-                      ? 'bg-[var(--tt-accent)] text-white shadow-sm'
-                      : 'text-[var(--tt-text-muted)] hover:text-[var(--tt-text-strong)]'
-                  }`}
-                >
-                  Single / Repeat Task
-                </button>
+            <div className="flex flex-wrap items-center p-1 bg-[var(--tt-surface)] rounded-xl border border-[var(--tt-border-subtle)] self-start gap-1">
+              <button
+                type="button"
+                onClick={() => setActiveTab('single')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                  activeTab === 'single'
+                    ? 'bg-[var(--tt-accent)] text-white shadow-sm'
+                    : 'text-[var(--tt-text-muted)] hover:text-[var(--tt-text-strong)]'
+                }`}
+              >
+                Single / Repeat Task
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('summarize')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                  activeTab === 'summarize'
+                    ? 'bg-[var(--tt-accent)] text-white shadow-sm'
+                    : 'text-[var(--tt-text-muted)] hover:text-[var(--tt-text-strong)]'
+                }`}
+              >
+                Summarize &amp; Assign
+              </button>
+              {isAdminView && (
                 <button
                   type="button"
                   onClick={() => setActiveTab('csv')}
@@ -563,11 +768,11 @@ export function TaskAssignmentWorkspace({
                 >
                   CSV Upload
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
-          {activeTab === 'single' || !isAdminView ? (
+          {activeTab === 'single' ? (
             <form onSubmit={handleCreateTask} className="space-y-5">
               {formError && <Toast type="error" message={formError} />}
               {formSuccess && <Toast type="success" message={formSuccess} />}
@@ -606,6 +811,20 @@ export function TaskAssignmentWorkspace({
                     onChange={(e) => setTaskTitle(e.target.value)}
                     className="w-full min-h-[44px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3.5 py-2.5 text-xs text-[var(--tt-text)] placeholder-[var(--tt-text-muted)]/50 focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all"
                   />
+                  {(taskTitle.includes('\n') || taskTitle.length > 80) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBriefText(taskTitle);
+                        setBriefDefaultDate(taskDate);
+                        setBriefFallbackAssignee(taskAssignee);
+                        setActiveTab('summarize');
+                      }}
+                      className="mt-1.5 text-[11px] font-medium text-[var(--tt-accent)] hover:underline cursor-pointer"
+                    >
+                      Long note detected — Summarize &amp; validate per assignee →
+                    </button>
+                  )}
                 </div>
 
                 <div>
@@ -684,6 +903,107 @@ export function TaskAssignmentWorkspace({
                   className="sm:ml-auto"
                 >
                   {repeatDaily ? `Assign ${repeatDays} Daily Tasks` : 'Assign Task'}
+                </Button>
+              </div>
+            </form>
+          ) : activeTab === 'summarize' ? (
+            <form onSubmit={handleSummarizeBrief} className="space-y-5" noValidate>
+              {summarizeError && <Toast type="error" message={summarizeError} />}
+              {summarizeSuccess && (
+                <div role="status" aria-live="polite">
+                  <Toast type="success" message={summarizeSuccess} />
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="summarize-brief-input"
+                  className="block text-xs font-medium text-[var(--tt-text-muted)] mb-1.5"
+                >
+                  Full Task Brief or Instructions <span aria-hidden="true">*</span>
+                </label>
+                <textarea
+                  ref={briefTextareaRef}
+                  id="summarize-brief-input"
+                  name="brief"
+                  required
+                  rows={5}
+                  value={briefText}
+                  onChange={(e) => {
+                    setBriefText(e.target.value);
+                    if (summarizeError) setSummarizeError(null);
+                  }}
+                  aria-describedby="summarize-brief-help"
+                  placeholder="Example: Tomorrow morning Alice needs to inspect floor inventory and check fire exits. Bob should prepare the weekly billing report, and everyone must update shift logs."
+                  className="w-full rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3.5 py-3 text-sm text-[var(--tt-text)] placeholder-[var(--tt-text-muted)]/50 focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all resize-y"
+                />
+                <p id="summarize-brief-help" className="mt-1.5 text-[11px] text-[var(--tt-text-muted)]">
+                  Paste full notes or multi-person instructions. We will generate a total summary, match each task to the right person, and ask you to validate everything before assigning.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="brief-default-date"
+                    className="block text-xs font-medium text-[var(--tt-text-muted)] mb-1.5"
+                  >
+                    Default Date (IST)
+                  </label>
+                  <input
+                    id="brief-default-date"
+                    name="defaultDate"
+                    type="date"
+                    value={briefDefaultDate}
+                    onChange={(e) => setBriefDefaultDate(e.target.value)}
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3.5 py-2.5 text-xs text-[var(--tt-text)] focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="brief-fallback-assignee"
+                    className="block text-xs font-medium text-[var(--tt-text-muted)] mb-1.5"
+                  >
+                    Default Assignee (When Person Not Named)
+                  </label>
+                  <select
+                    id="brief-fallback-assignee"
+                    name="defaultAssignee"
+                    value={briefFallbackAssignee}
+                    onChange={(e) => setBriefFallbackAssignee(e.target.value)}
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] px-3.5 py-2.5 text-xs text-[var(--tt-text)] focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none transition-all"
+                  >
+                    <option value="">Everyone (Flag for review)</option>
+                    {members.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {(m.name || m.email || 'Member')}
+                        {m.id === profile?.id ? ' (You)' : m.role === 'admin' ? ' (Admin)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <PhotoPicker
+                label="Shared Reference Photo for Summarized Tasks (Optional)"
+                previewUrl={photoPreviewUrl}
+                fileName={selectedPhotoFile?.name ?? null}
+                disabled={confirmingBatch}
+                onSelect={(file, previewUrl) => {
+                  if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
+                  setSelectedPhotoFile(file);
+                  setPhotoPreviewUrl(previewUrl);
+                }}
+                onRemove={clearSelectedPhoto}
+              />
+
+              <div className="pt-4 border-t border-[var(--tt-border-subtle)] flex items-center justify-between gap-3">
+                <span className="text-[11px] text-[var(--tt-text-muted)]">
+                  Step 1 of 2: Summarize &amp; verify assignees before saving
+                </span>
+                <Button type="submit" variant="primary">
+                  Summarize &amp; Validate Assignments →
                 </Button>
               </div>
             </form>
@@ -1194,6 +1514,264 @@ export function TaskAssignmentWorkspace({
         subtitle={lightboxPhoto?.subtitle}
         imageUrl={lightboxPhoto?.url ?? null}
       />
+
+      {/* Native <dialog> Validation Modal for Summarized Task Assignments */}
+      <dialog
+        ref={validationDialogRef}
+        aria-labelledby="validate-tasks-title"
+        onCancel={(e) => {
+          if (confirmingBatch) {
+            e.preventDefault();
+            return;
+          }
+          setValidationOpen(false);
+        }}
+        className="m-auto p-0 bg-transparent border-0 max-w-3xl w-[calc(100vw-2rem)] text-[var(--tt-text)]"
+      >
+        {draftPlan && (
+          <form
+            onSubmit={handleConfirmValidatedBatch}
+            noValidate
+            className="bg-[var(--tt-card)] border border-[var(--tt-border)] rounded-[18px] shadow-[var(--tt-shadow-modal)] flex flex-col max-h-[85vh] overflow-hidden"
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 px-6 py-4 border-b border-[var(--tt-border-subtle)] shrink-0">
+              <div>
+                <span className="text-[10px] tracking-[0.25em] font-semibold text-[var(--tt-accent)] uppercase block mb-1">
+                  Giver Validation &middot; Step 2 of 2
+                </span>
+                <h1
+                  id="validate-tasks-title"
+                  className="font-serif text-2xl font-light text-[var(--tt-text-strong)] tracking-tight"
+                >
+                  Validate Total Summary &amp; Assignees
+                </h1>
+              </div>
+              <button
+                type="button"
+                disabled={confirmingBatch}
+                onClick={() => setValidationOpen(false)}
+                aria-label="Close validation modal"
+                className="w-8 h-8 rounded-lg text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] hover:bg-[var(--tt-surface)] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+            {/* Total Summary Banner */}
+            <div className="px-6 py-3.5 bg-[var(--tt-surface)]/70 border-b border-[var(--tt-border-subtle)] space-y-2.5 shrink-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium text-[var(--tt-text-strong)]">
+                  {draftPlan.overview}
+                </p>
+                {draftPlan.needsReviewCount > 0 && (
+                  <Badge
+                    status="pending"
+                    label={`${draftPlan.needsReviewCount} ${draftPlan.needsReviewCount === 1 ? 'assignee' : 'assignees'} to verify`}
+                  />
+                )}
+              </div>
+
+              {draftPlan.breakdown.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {draftPlan.breakdown.map((b) => (
+                    <span
+                      key={b.assignedTo ?? 'everyone'}
+                      className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[var(--tt-card)] border border-[var(--tt-border-subtle)] text-[var(--tt-text)]"
+                    >
+                      {b.name}: <strong className="text-[var(--tt-text-strong)]">{b.count}</strong>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <details className="text-[11px] text-[var(--tt-text-muted)]">
+                <summary className="cursor-pointer hover:text-[var(--tt-text)] font-medium">
+                  View original brief ({draftPlan.sourceWordCount} words summarized into {draftPlan.totalTasks} tasks)
+                </summary>
+                <p className="mt-1.5 p-2.5 rounded-lg bg-[var(--tt-card)] border border-[var(--tt-border-subtle)] whitespace-pre-wrap text-[var(--tt-text)]">
+                  {briefText}
+                </p>
+              </details>
+            </div>
+
+            {/* Editable Per-Task Validation Rows */}
+            <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3">
+              {validationError && (
+                <div role="alert" aria-live="assertive">
+                  <Toast type="error" message={validationError} />
+                </div>
+              )}
+
+              {draftPlan.items.map((item, idx) => {
+                const isBlankTitle = validationSubmitted && item.included && !item.title.trim();
+                const titleId = `draft-title-${item.localId}`;
+                const assigneeId = `draft-assignee-${item.localId}`;
+                const dateId = `draft-date-${item.localId}`;
+                const includeId = `draft-include-${item.localId}`;
+
+                return (
+                  <div
+                    key={item.localId}
+                    className={`p-3.5 rounded-xl border transition-all space-y-3 ${
+                      item.included
+                        ? isBlankTitle
+                          ? 'bg-[var(--tt-surface)] border-[var(--tt-accent)]'
+                          : 'bg-[var(--tt-surface)]/50 border-[var(--tt-border-subtle)]'
+                        : 'bg-[var(--tt-bg)]/40 border-[var(--tt-border-subtle)] opacity-60'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor={includeId}
+                        className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--tt-text-strong)] cursor-pointer select-none"
+                      >
+                        <input
+                          id={includeId}
+                          type="checkbox"
+                          checked={item.included}
+                          onChange={(e) =>
+                            updateDraftItem(item.localId, { included: e.target.checked })
+                          }
+                          className="w-4 h-4 rounded border-[var(--tt-border)] accent-[var(--tt-accent)]"
+                        />
+                        <span>Task #{idx + 1}</span>
+                      </label>
+
+                      <Badge
+                        status={
+                          item.matchConfidence === 'matched'
+                            ? 'approved'
+                            : item.matchConfidence === 'needs_review'
+                              ? 'pending'
+                              : 'teammate'
+                        }
+                        label={
+                          item.matchConfidence === 'matched'
+                            ? `Matched: ${item.assignedLabel}`
+                            : item.matchConfidence === 'needs_review'
+                              ? 'Confirm assignee'
+                              : `Default: ${item.assignedLabel}`
+                        }
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div className="sm:col-span-6">
+                        <label
+                          htmlFor={titleId}
+                          className="block text-[11px] font-medium text-[var(--tt-text-muted)] mb-1"
+                        >
+                          Summarized Task Title
+                        </label>
+                        <input
+                          id={titleId}
+                          data-draft-title={item.localId}
+                          type="text"
+                          value={item.title}
+                          aria-invalid={isBlankTitle ? 'true' : undefined}
+                          onChange={(e) =>
+                            updateDraftItem(item.localId, { title: e.target.value })
+                          }
+                          placeholder="Enter concise task summary"
+                          className="w-full min-h-[40px] rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] px-3 py-1.5 text-xs text-[var(--tt-text)] focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <label
+                          htmlFor={assigneeId}
+                          className="block text-[11px] font-medium text-[var(--tt-text-muted)] mb-1"
+                        >
+                          Assign To
+                        </label>
+                        <select
+                          id={assigneeId}
+                          value={item.assignedTo ?? ''}
+                          onChange={(e) =>
+                            updateDraftItem(item.localId, {
+                              assignedTo: e.target.value || null,
+                            })
+                          }
+                          className="w-full min-h-[40px] rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] px-2.5 py-1.5 text-xs text-[var(--tt-text)] focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none"
+                        >
+                          <option value="">Everyone</option>
+                          {members.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name || m.email || 'Member'}
+                              {m.id === profile?.id ? ' (You)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <label
+                          htmlFor={dateId}
+                          className="block text-[11px] font-medium text-[var(--tt-text-muted)] mb-1"
+                        >
+                          Date (IST)
+                        </label>
+                        <input
+                          id={dateId}
+                          type="date"
+                          value={item.date}
+                          onChange={(e) =>
+                            updateDraftItem(item.localId, { date: e.target.value })
+                          }
+                          className="w-full min-h-[40px] rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] px-2.5 py-1.5 text-xs text-[var(--tt-text)] focus:border-[var(--tt-accent)] focus:ring-1 focus:ring-[var(--tt-accent)] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {item.sourceText && item.sourceText !== item.title && (
+                      <p className="text-[11px] text-[var(--tt-text-muted)] truncate">
+                        Source: &ldquo;{item.sourceText}&rdquo;
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={addManualDraftRow}
+                className="text-xs font-medium text-[var(--tt-accent)] hover:underline cursor-pointer"
+              >
+                + Add another task row
+              </button>
+            </div>
+
+            {/* Footer Actions */}
+            <div className="px-6 py-4 border-t border-[var(--tt-border-subtle)] bg-[var(--tt-card)] flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <p className="text-[11px] text-[var(--tt-text-muted)]">
+                Nothing is assigned until you confirm below.
+              </p>
+              <div className="flex items-center gap-2.5 ml-auto">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={confirmingBatch}
+                  onClick={() => setValidationOpen(false)}
+                >
+                  Edit Brief
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  loading={confirmingBatch}
+                  disabled={confirmingBatch}
+                >
+                  Confirm &amp; Assign {draftPlan.totalTasks}{' '}
+                  {draftPlan.totalTasks === 1 ? 'Task' : 'Tasks'}
+                </Button>
+              </div>
+            </div>
+          </form>
+        )}
+      </dialog>
     </DashboardShell>
   );
 }

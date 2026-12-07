@@ -1,27 +1,41 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/context/auth-context';
-import { supabase } from '@/lib/supabase';
+import { supabase, type Task } from '@/lib/supabase';
 import { getTodayIST, formatISTDisplayDate } from '@/lib/date';
-import { getCachedValue, setCachedValue } from '@/lib/client-cache';
+import {
+  getCachedValue,
+  setCachedValue,
+  invalidateCachePrefixes,
+} from '@/lib/client-cache';
+import {
+  loadSeenTaskIds,
+  saveSeenTaskIds,
+  buildAssignedTaskNotifications,
+  showBrowserTaskNotification,
+  type AssignedTaskNotification,
+} from '@/lib/task-notifications';
 
 export interface NotificationItem {
   id: string;
+  taskId?: string;
   title: string;
   subtitle: string;
   dateStr: string;
   href: string;
   hasRedDot?: boolean;
-  type: 'admin_pending' | 'unsubmitted' | 'rejected' | 'approved';
+  type: 'admin_pending' | 'unsubmitted' | 'rejected' | 'approved' | 'assigned_task';
 }
 
-function getSubtractedDateIST(days: number): string {
+type BrowserNotifPermission = NotificationPermission | 'unsupported';
+
+function shiftDateIST(daysDelta: number): string {
   const today = getTodayIST();
   const [y, m, d] = today.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d - days));
+  const dt = new Date(Date.UTC(y, m - 1, d + daysDelta));
   const sy = dt.getUTCFullYear();
   const sm = String(dt.getUTCMonth() + 1).padStart(2, '0');
   const sd = String(dt.getUTCDate()).padStart(2, '0');
@@ -30,6 +44,44 @@ function getSubtractedDateIST(days: number): string {
 
 function doneCountText(done: number, total: number): string {
   return `${done} of ${total} tasks done`;
+}
+
+async function fetchAssignedTasksForUser(
+  userId: string,
+  startDateIST: string,
+  endDateIST: string
+): Promise<Task[]> {
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData.session?.access_token;
+    if (token) {
+      const res = await fetch(
+        `/api/tasks?startDate=${encodeURIComponent(startDateIST)}&endDate=${encodeURIComponent(endDateIST)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json.tasks)) {
+          return json.tasks as Task[];
+        }
+      }
+    }
+  } catch {
+    // Fall back to direct Supabase query below
+  }
+
+  const { data } = await supabase
+    .from('tasks')
+    .select('id, date, title, assigned_to')
+    .gte('date', startDateIST)
+    .lte('date', endDateIST)
+    .or(`assigned_to.is.null,assigned_to.eq.${userId}`)
+    .order('date', { ascending: true })
+    .limit(50);
+
+  return (data || []) as Task[];
 }
 
 export function NotificationBellDropdown() {
@@ -49,15 +101,123 @@ export function NotificationBellDropdown() {
   const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [liveToasts, setLiveToasts] = useState<AssignedTaskNotification[]>([]);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const [toastPaused, setToastPaused] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<BrowserNotifPermission>(() => {
+    if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+      return 'unsupported';
+    }
+    return Notification.permission;
+  });
 
   const containerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const toastPopoverRef = useRef<HTMLDivElement>(null);
+  const knownTaskIdsRef = useRef<Set<string>>(new Set());
+  const snapshotReadyRef = useRef(false);
+  const snapshotUserIdRef = useRef<string | null>(null);
+
+  const dismissToast = useCallback((taskId: string) => {
+    setLiveToasts((prev) => prev.filter((t) => t.taskId !== taskId));
+  }, []);
+
+  const markTaskAsSeen = useCallback(
+    (taskId: string) => {
+      if (!user?.id) return;
+      const currentSeen = loadSeenTaskIds(user.id).ids;
+      currentSeen.add(taskId);
+      saveSeenTaskIds(user.id, currentSeen);
+      setItems((prev) => {
+        const next = prev.map((item) =>
+          item.taskId === taskId ? { ...item, hasRedDot: false } : item
+        );
+        setCachedValue(`${user.id}:notifications:${isAdmin ? 'admin' : 'tm'}`, next);
+        return next;
+      });
+    },
+    [user, isAdmin]
+  );
+
+  // Sync manual popover top-layer visibility with active liveToasts
+  useEffect(() => {
+    const el = toastPopoverRef.current as (HTMLDivElement & {
+      showPopover?: () => void;
+      hidePopover?: () => void;
+    }) | null;
+    if (!el) return;
+
+    if (liveToasts.length > 0) {
+      if (typeof el.showPopover === 'function' && !el.matches(':popover-open')) {
+        try {
+          el.showPopover();
+        } catch {
+          // Ignore environments without top-layer popover support
+        }
+      }
+    } else if (typeof el.hidePopover === 'function' && el.matches(':popover-open')) {
+      try {
+        el.hidePopover();
+      } catch {
+        // Ignore
+      }
+    }
+  }, [liveToasts]);
+
+  // Auto-dismiss live toasts after 8s unless user hovers or focuses inside a toast
+  useEffect(() => {
+    if (liveToasts.length === 0 || toastPaused) return;
+
+    const timer = setTimeout(() => {
+      setLiveToasts((prev) => prev.slice(1));
+    }, 8000);
+
+    return () => clearTimeout(timer);
+  }, [liveToasts, toastPaused]);
+
+  // Listen for task changes triggered locally or via Supabase Realtime
+  useEffect(() => {
+    if (!user) return;
+    const currentUserId = user.id;
+
+    const triggerLiveRefresh = () => {
+      invalidateCachePrefixes(['notifications:']);
+      setRefreshKey((k) => k + 1);
+    };
+
+    window.addEventListener('tasks-updated', triggerLiveRefresh);
+
+    const channel = supabase
+      .channel(`assigned-tasks-${currentUserId}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'tasks' },
+        (payload) => {
+          const inserted = payload.new as { assigned_to?: string | null } | null;
+          if (
+            inserted &&
+            (inserted.assigned_to === null ||
+              inserted.assigned_to === undefined ||
+              inserted.assigned_to === currentUserId)
+          ) {
+            triggerLiveRefresh();
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      window.removeEventListener('tasks-updated', triggerLiveRefresh);
+      void supabase.removeChannel(channel);
+    };
+  }, [user]);
 
   // Refreshes:
   // 1. When the page loads
   // 2. When the panel opens (via refreshKey)
-  // 3. Every 60 seconds
+  // 3. When tasks are inserted/updated locally or via Realtime
+  // 4. Every 30 seconds
   useEffect(() => {
     if (!user) return;
 
@@ -65,23 +225,100 @@ export function NotificationBellDropdown() {
     let active = true;
     const cacheKey = `${currentUserId}:notifications:${isAdmin ? 'admin' : 'tm'}`;
 
+    if (snapshotUserIdRef.current !== currentUserId) {
+      snapshotUserIdRef.current = currentUserId;
+      snapshotReadyRef.current = false;
+      knownTaskIdsRef.current = new Set();
+    }
+
     async function loadNotifications() {
       try {
         const todayIST = getTodayIST();
+        const thirtyDaysAhead = shiftDateIST(30);
+        const seenState = loadSeenTaskIds(currentUserId);
+
+        const processAssignedTasks = (assignedTasks: Task[]): NotificationItem[] => {
+          const assignedNotes = buildAssignedTaskNotifications(
+            assignedTasks,
+            currentUserId,
+            todayIST,
+            seenState.ids,
+            12
+          );
+
+          if (!snapshotReadyRef.current) {
+            assignedNotes.forEach((n) => knownTaskIdsRef.current.add(n.taskId));
+            snapshotReadyRef.current = true;
+          } else {
+            const newlyAssigned = assignedNotes.filter(
+              (n) => !knownTaskIdsRef.current.has(n.taskId)
+            );
+            assignedNotes.forEach((n) => knownTaskIdsRef.current.add(n.taskId));
+
+            if (newlyAssigned.length > 0) {
+              setLiveToasts((prev) => {
+                const merged = [...prev];
+                newlyAssigned.forEach((item) => {
+                  if (!merged.some((m) => m.taskId === item.taskId)) {
+                    merged.push(item);
+                  }
+                });
+                return merged.slice(-3);
+              });
+
+              const headline = newlyAssigned[0];
+              setLiveAnnouncement(
+                newlyAssigned.length === 1
+                  ? `New task assigned: ${headline.title}. ${headline.subtitle}, ${headline.dateStr}.`
+                  : `${newlyAssigned.length} new tasks assigned, starting with ${headline.title}.`
+              );
+
+              if (newlyAssigned.length === 1) {
+                showBrowserTaskNotification(
+                  `New Task: ${headline.title}`,
+                  `${headline.subtitle} (${headline.dateStr})`,
+                  `tt-task-${headline.taskId}`,
+                  () => router.push(headline.href)
+                );
+              } else {
+                showBrowserTaskNotification(
+                  `${newlyAssigned.length} New Tasks Assigned`,
+                  `${headline.title} — ${headline.subtitle}`,
+                  `tt-tasks-batch-${Date.now()}`,
+                  () => router.push(headline.href)
+                );
+              }
+            }
+          }
+
+          return assignedNotes.map((note) => ({
+            id: note.id,
+            taskId: note.taskId,
+            title: note.title,
+            subtitle: note.subtitle,
+            dateStr: note.dateStr,
+            href: note.href,
+            hasRedDot: note.isUnseen,
+            type: 'assigned_task',
+          }));
+        };
 
         if (isAdmin) {
-          // Admin: list every submission with status 'pending' (newest first, up to 20)
-          const { data: subsData, error: subsErr } = await supabase
-            .from('submissions')
-            .select('id, user_id, date, status, task_status, profiles:user_id(id, name, email)')
-            .eq('status', 'pending')
-            .order('date', { ascending: false })
-            .limit(20);
+          // Admin: pending submissions + upcoming/today assigned tasks
+          const [subsRes, assignedTasks] = await Promise.all([
+            supabase
+              .from('submissions')
+              .select('id, user_id, date, status, task_status, profiles:user_id(id, name, email)')
+              .eq('status', 'pending')
+              .order('date', { ascending: false })
+              .limit(20),
+            fetchAssignedTasksForUser(currentUserId, todayIST, thirtyDaysAhead),
+          ]);
 
-          if (subsErr) throw subsErr;
+          if (subsRes.error) throw subsRes.error;
           if (!active) return;
 
-          const newItems: NotificationItem[] = (subsData || []).map((sub) => {
+          const pendingItems: NotificationItem[] = (subsRes.data || []).map((sub) => {
             const profileData = Array.isArray(sub.profiles) ? sub.profiles[0] : sub.profiles;
             const teammateName = profileData?.name || profileData?.email || 'Teammate';
 
@@ -101,20 +338,21 @@ export function NotificationBellDropdown() {
             };
           });
 
+          const assignedItems = processAssignedTasks(assignedTasks);
+          const unseenAssigned = assignedItems.filter((item) => item.hasRedDot);
+          const seenAssigned = assignedItems.filter((item) => !item.hasRedDot);
+          const newItems = [...unseenAssigned, ...pendingItems, ...seenAssigned];
+
           setCachedValue(cacheKey, newItems);
           setItems(newItems);
           setError(null);
         } else {
-          // Teammate: exactly one query for today's tasks and one query for submissions
-          const sevenDaysAgo = getSubtractedDateIST(7);
-          const threeDaysAgo = getSubtractedDateIST(3);
+          // Teammate: assigned tasks (today + upcoming 30d) + recent submissions
+          const sevenDaysAgo = shiftDateIST(-7);
+          const threeDaysAgo = shiftDateIST(-3);
 
-          const [tasksRes, subsRes] = await Promise.all([
-            supabase
-              .from('tasks')
-              .select('id, title, date, assigned_to')
-              .eq('date', todayIST)
-              .or(`assigned_to.is.null,assigned_to.eq.${currentUserId}`),
+          const [assignedTasks, subsRes] = await Promise.all([
+            fetchAssignedTasksForUser(currentUserId, todayIST, thirtyDaysAhead),
             supabase
               .from('submissions')
               .select('id, user_id, date, status, task_status')
@@ -122,22 +360,25 @@ export function NotificationBellDropdown() {
               .order('date', { ascending: false }),
           ]);
 
-          if (tasksRes.error) throw tasksRes.error;
           if (subsRes.error) throw subsRes.error;
           if (!active) return;
 
-          const tasksData = tasksRes.data || [];
+          const todaysTasks = assignedTasks.filter(
+            (t) =>
+              t.date === todayIST &&
+              (t.assigned_to === null || t.assigned_to === currentUserId)
+          );
           const subsData = subsRes.data || [];
 
-          const newItems: NotificationItem[] = [];
+          const urgentItems: NotificationItem[] = [];
 
-          // 1. "Today's tasks not submitted yet" (if tasks exist for today in IST and there is no submission)
+          // 1. "Today's tasks not submitted yet"
           const todaySub = subsData.find((s) => s.date === todayIST);
-          if (tasksData.length > 0 && !todaySub) {
-            newItems.push({
+          if (todaysTasks.length > 0 && !todaySub) {
+            urgentItems.push({
               id: 'unsubmitted-today',
               title: "Today's tasks not submitted yet",
-              subtitle: `${tasksData.length} ${tasksData.length === 1 ? 'task' : 'tasks'} scheduled`,
+              subtitle: `${todaysTasks.length} ${todaysTasks.length === 1 ? 'task' : 'tasks'} scheduled`,
               dateStr: formatISTDisplayDate(todayIST),
               href: '/today',
               hasRedDot: true,
@@ -145,11 +386,11 @@ export function NotificationBellDropdown() {
             });
           }
 
-          // 2. "Your day was rejected, please resubmit" (rejected submissions in the last 7 days)
+          // 2. "Your day was rejected, please resubmit"
           subsData
             .filter((s) => s.status === 'rejected')
             .forEach((s) => {
-              newItems.push({
+              urgentItems.push({
                 id: `rejected-${s.id}`,
                 title: 'Your day was rejected, please resubmit',
                 subtitle: `Reason required for ${formatISTDisplayDate(s.date)}`,
@@ -160,20 +401,27 @@ export function NotificationBellDropdown() {
               });
             });
 
-          // 3. "Approved" (approved in the last 3 days)
-          subsData
+          const approvedItems: NotificationItem[] = subsData
             .filter((s) => s.status === 'approved' && s.date >= threeDaysAgo)
-            .forEach((s) => {
-              newItems.push({
-                id: `approved-${s.id}`,
-                title: 'Approved',
-                subtitle: `Shift for ${formatISTDisplayDate(s.date)} was approved`,
-                dateStr: formatISTDisplayDate(s.date),
-                href: '/calendar',
-                hasRedDot: false,
-                type: 'approved',
-              });
-            });
+            .map((s) => ({
+              id: `approved-${s.id}`,
+              title: 'Approved',
+              subtitle: `Shift for ${formatISTDisplayDate(s.date)} was approved`,
+              dateStr: formatISTDisplayDate(s.date),
+              href: '/calendar',
+              hasRedDot: false,
+              type: 'approved',
+            }));
+
+          const assignedItems = processAssignedTasks(assignedTasks);
+          const unseenAssigned = assignedItems.filter((item) => item.hasRedDot);
+          const seenAssigned = assignedItems.filter((item) => !item.hasRedDot);
+          const newItems = [
+            ...unseenAssigned,
+            ...urgentItems,
+            ...seenAssigned,
+            ...approvedItems,
+          ];
 
           setCachedValue(cacheKey, newItems);
           setItems(newItems);
@@ -195,13 +443,13 @@ export function NotificationBellDropdown() {
 
     const interval = setInterval(() => {
       void loadNotifications();
-    }, 60000);
+    }, 30000);
 
     return () => {
       active = false;
       clearInterval(interval);
     };
-  }, [user, isAdmin, refreshKey]);
+  }, [user, isAdmin, refreshKey, router]);
 
   // When panel opens: refresh data
   const handleToggle = () => {
@@ -302,6 +550,9 @@ export function NotificationBellDropdown() {
 
   const handleRowClick = (item: NotificationItem) => {
     setIsOpen(false);
+    if (item.taskId) {
+      markTaskAsSeen(item.taskId);
+    }
 
     if (item.type === 'admin_pending') {
       if (pathname === '/admin') {
@@ -317,7 +568,51 @@ export function NotificationBellDropdown() {
     }
   };
 
-  const badgeCount = items.length;
+  const handleMarkAllRead = () => {
+    if (!user?.id) return;
+    const seen = loadSeenTaskIds(user.id).ids;
+    items.forEach((item) => {
+      if (item.taskId) {
+        seen.add(item.taskId);
+      }
+    });
+    saveSeenTaskIds(user.id, seen);
+    setItems((prev) => {
+      const next = prev.map((item) =>
+        item.type === 'assigned_task' ? { ...item, hasRedDot: false } : item
+      );
+      setCachedValue(`${user.id}:notifications:${isAdmin ? 'admin' : 'tm'}`, next);
+      return next;
+    });
+    setLiveToasts([]);
+  };
+
+  const handleEnableBrowserAlerts = async () => {
+    if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+      setNotifPermission('unsupported');
+      return;
+    }
+    try {
+      const result = await Notification.requestPermission();
+      setNotifPermission(result);
+      if (result === 'granted') {
+        showBrowserTaskNotification(
+          'Task Tracker alerts enabled',
+          'You will get a live browser notification whenever a new task is assigned.',
+          'tt-alerts-enabled'
+        );
+      }
+    } catch {
+      setNotifPermission(Notification.permission);
+    }
+  };
+
+  const unreadAssignedCount = items.filter(
+    (item) => item.type === 'assigned_task' && item.hasRedDot
+  ).length;
+  const badgeCount = items.filter((item) =>
+    item.type === 'assigned_task' ? Boolean(item.hasRedDot) : true
+  ).length;
   const displayBadge = badgeCount > 9 ? '9+' : String(badgeCount);
 
   return (
@@ -327,7 +622,7 @@ export function NotificationBellDropdown() {
         ref={triggerRef}
         type="button"
         onClick={handleToggle}
-        aria-label={`Notifications${badgeCount > 0 ? `, ${badgeCount} items` : ''}`}
+        aria-label={`Notifications${badgeCount > 0 ? `, ${badgeCount} unread` : ''}`}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         className="relative w-8 h-8 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border)] flex items-center justify-center text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] hover:border-[var(--tt-border-hover)] transition-colors cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-[var(--tt-accent)]"
@@ -349,7 +644,7 @@ export function NotificationBellDropdown() {
         )}
       </button>
 
-      {/* Dropdown Panel: 320px wide on desktop, full width below top bar on mobile */}
+      {/* Dropdown Panel: 340px wide on desktop, full width below top bar on mobile */}
       {isOpen && (
         <div
           ref={panelRef}
@@ -357,11 +652,11 @@ export function NotificationBellDropdown() {
           aria-label="Notifications"
           aria-modal="true"
           tabIndex={-1}
-          className="fixed inset-x-3 top-20 sm:top-full sm:mt-2.5 sm:inset-x-auto sm:right-0 sm:w-[320px] bg-[var(--tt-card)] border border-[var(--tt-border)] border-t-2 border-t-[var(--tt-accent)] rounded-2xl shadow-[var(--tt-shadow-modal)] p-3.5 sm:p-4 z-50 animate-in fade-in zoom-in-95 duration-150 focus:outline-hidden"
+          className="fixed inset-x-3 top-20 sm:top-full sm:mt-2.5 sm:inset-x-auto sm:right-0 sm:w-[340px] bg-[var(--tt-card)] border border-[var(--tt-border)] border-t-2 border-t-[var(--tt-accent)] rounded-2xl shadow-[var(--tt-shadow-modal)] p-3.5 sm:p-4 z-50 animate-in fade-in zoom-in-95 duration-150 focus:outline-hidden"
         >
           {/* Header */}
-          <div className="flex items-center justify-between pb-3 mb-2.5 border-b border-[var(--tt-border-subtle)]">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-[var(--tt-border-subtle)] gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <h3 className="font-serif text-lg font-light text-[var(--tt-text)]">Notifications</h3>
               {badgeCount > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-[#FF3B30]/15 text-[var(--tt-accent)] border border-[#FF3B30]/30 text-[10px] font-bold">
@@ -369,17 +664,55 @@ export function NotificationBellDropdown() {
                 </span>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setIsOpen(false)}
-              className="w-6 h-6 rounded-md text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] hover:bg-[var(--tt-surface)] flex items-center justify-center transition-colors cursor-pointer"
-              aria-label="Close notifications"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {unreadAssignedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleMarkAllRead}
+                  className="text-[11px] font-medium text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] px-2 py-1 rounded-md hover:bg-[var(--tt-surface)] transition-colors cursor-pointer"
+                >
+                  Mark read
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsOpen(false)}
+                className="w-6 h-6 rounded-md text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] hover:bg-[var(--tt-surface)] flex items-center justify-center transition-colors cursor-pointer"
+                aria-label="Close notifications"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
           </div>
+
+          {/* Live Desktop Notification Opt-In Bar */}
+          {notifPermission !== 'unsupported' && (
+            <div className="mb-2.5 px-2.5 py-2 rounded-xl bg-[var(--tt-surface)]/70 border border-[var(--tt-border-subtle)] flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[var(--tt-text-muted)] truncate">
+                {notifPermission === 'granted'
+                  ? 'Live browser alerts active'
+                  : notifPermission === 'denied'
+                    ? 'Browser alerts blocked in settings'
+                    : 'Get desktop popups for new tasks'}
+              </span>
+              {notifPermission === 'default' && (
+                <button
+                  type="button"
+                  onClick={() => void handleEnableBrowserAlerts()}
+                  className="shrink-0 px-2.5 py-1 rounded-lg bg-[var(--tt-accent)]/15 hover:bg-[var(--tt-accent)]/25 text-[var(--tt-accent)] border border-[var(--tt-accent)]/30 text-[11px] font-semibold transition-colors cursor-pointer"
+                >
+                  Enable alerts
+                </button>
+              )}
+              {notifPermission === 'granted' && (
+                <span className="shrink-0 text-[10px] font-semibold text-[var(--tt-green)]">
+                  On
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Body Content */}
           <div className="space-y-2">
@@ -431,10 +764,10 @@ export function NotificationBellDropdown() {
                           <span className="text-xs font-semibold text-[var(--tt-text)] truncate group-hover:text-[var(--tt-text-strong)]">
                             {item.title}
                           </span>
-                          {/* Signal red dot if any task was not done */}
+                          {/* Signal red dot if unseen or action needed */}
                           {item.hasRedDot && (
                             <span
-                              title="Reason given"
+                              title={item.type === 'assigned_task' ? 'New assigned task' : 'Action needed'}
                               className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)] shadow-[0_0_6px_var(--tt-accent)] shrink-0"
                             />
                           )}
@@ -455,9 +788,16 @@ export function NotificationBellDropdown() {
             )}
           </div>
 
-          {/* Footer for Admin: Review all link */}
-          {isAdmin && (
-            <div className="pt-3 mt-2 border-t border-[var(--tt-border-subtle)] text-center">
+          {/* Footer links */}
+          <div className="pt-3 mt-2 border-t border-[var(--tt-border-subtle)] flex items-center justify-between gap-2">
+            <Link
+              href="/progress"
+              onClick={() => setIsOpen(false)}
+              className="text-xs font-medium text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] transition-colors cursor-pointer"
+            >
+              Task progress →
+            </Link>
+            {isAdmin && (
               <Link
                 href="/admin"
                 onClick={() => setIsOpen(false)}
@@ -466,10 +806,77 @@ export function NotificationBellDropdown() {
                 <span>Review all</span>
                 <span>→</span>
               </Link>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
+
+      {/* Accessible Live Toast Region for newly assigned tasks */}
+      <div role="region" aria-label="Task Notifications">
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {liveAnnouncement}
+        </div>
+        <div
+          ref={toastPopoverRef}
+          popover="manual"
+          style={{ inset: 'auto 1rem 1rem auto', margin: 0 }}
+          onMouseEnter={() => setToastPaused(true)}
+          onMouseLeave={() => setToastPaused(false)}
+          onFocusCapture={() => setToastPaused(true)}
+          onBlurCapture={() => setToastPaused(false)}
+          className="fixed bottom-4 right-4 w-[min(360px,calc(100vw-2rem))] bg-transparent border-0 p-0 m-0 flex flex-col gap-2.5 overflow-visible z-[60]"
+        >
+          {liveToasts.map((toast) => (
+            <div
+              key={toast.taskId}
+              className="w-full rounded-2xl bg-[var(--tt-card)] border border-[var(--tt-border)] border-l-4 border-l-[var(--tt-accent)] shadow-[var(--tt-shadow-modal)] p-3.5 text-left"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-[var(--tt-accent)] shrink-0" />
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--tt-accent)]">
+                      Task Assigned
+                    </span>
+                    <span className="text-[10px] text-[var(--tt-text-muted)] font-mono">
+                      · {toast.dateStr}
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold text-[var(--tt-text)] truncate">
+                    {toast.title}
+                  </p>
+                  <p className="text-[11px] text-[var(--tt-text-muted)] truncate">
+                    {toast.subtitle}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => dismissToast(toast.taskId)}
+                  aria-label="Close notification"
+                  className="shrink-0 px-2 py-1 rounded-md text-[11px] font-medium text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] hover:bg-[var(--tt-surface)] border border-transparent hover:border-[var(--tt-border-subtle)] transition-colors cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+
+              <div className="mt-2.5 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    markTaskAsSeen(toast.taskId);
+                    dismissToast(toast.taskId);
+                    router.push(toast.href);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--tt-accent)]/15 hover:bg-[var(--tt-accent)]/25 text-[var(--tt-accent)] text-[11px] font-semibold transition-colors cursor-pointer"
+                >
+                  View task →
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

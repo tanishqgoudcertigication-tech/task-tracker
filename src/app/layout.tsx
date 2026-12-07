@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { Cormorant_Garamond, Inter } from 'next/font/google';
 import './globals.css';
 import { AuthProvider } from '@/context/auth-context';
+import { ChatProvider } from '@/context/chat-context';
 import { ThemeProvider } from '@/context/theme-context';
 import { buildStructuredDataJsonLd, getSiteUrl, SEO_CONFIG } from '@/lib/seo';
 
@@ -103,7 +104,9 @@ export default function RootLayout({
       </head>
       <body className="min-h-full flex flex-col font-sans">
         <ThemeProvider>
-          <AuthProvider>{children}</AuthProvider>
+          <AuthProvider>
+            <ChatProvider>{children}</ChatProvider>
+          </AuthProvider>
         </ThemeProvider>
       </body>
     </html>
