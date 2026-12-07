@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/context/auth-context';
 import { NotificationBellDropdown } from '@/components/ui/notifications-dropdown';
-import { QuickChatHeaderButton } from '@/components/ui/quick-chat-widget';
+import { QuickChatHeaderButton, QuickChatDrawer } from '@/components/ui/quick-chat-widget';
 import { ThemeSelector, ThemeToggle } from '@/components/ui/theme-toggle';
 import { SecuredLine } from '@/components/ui/secured-line';
 
@@ -85,7 +85,7 @@ export function DashboardShell({
           <div className="flex items-center gap-2 md:hidden">
             <ThemeToggle />
             <QuickChatHeaderButton />
-            <NotificationBellDropdown />
+            <NotificationBellDropdown enableLiveMonitor={false} />
             <button
               type="button"
               onClick={handleLogout}
@@ -160,7 +160,7 @@ export function DashboardShell({
           <QuickChatHeaderButton />
 
           {/* Notification Bell with red badge & dropdown */}
-          <NotificationBellDropdown />
+          <NotificationBellDropdown enableLiveMonitor />
 
           {/* Circular avatar menu with theme selector & logout */}
           <div className="relative">
@@ -202,6 +202,9 @@ export function DashboardShell({
           </div>
         </div>
       </header>
+
+      {/* Single shared Quick Chat Drawer for both mobile & desktop */}
+      <QuickChatDrawer />
 
       {/* 12-Column Content Layout (stacks to 1 column on mobile) */}
       <div className={`w-full max-w-7xl mx-auto flex-1 mt-6 ${!isAdmin ? 'pb-20 sm:pb-0' : ''}`}>

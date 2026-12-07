@@ -23,6 +23,11 @@ import {
   type ChatMessage,
 } from '@/lib/chat';
 import { getCachedValue, setCachedValue } from '@/lib/client-cache';
+import {
+  createFreshRealtimeChannel,
+  safeSubscribeChannel,
+  sendEphemeralBroadcast,
+} from '@/lib/realtime-helper';
 
 interface TypingStatus {
   senderId: string;
@@ -89,6 +94,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [loadingChannel, setLoadingChannel] = useState(false);
 
   const teamChannelRef = useRef<RealtimeChannel | null>(null);
+  const inboxChannelRef = useRef<RealtimeChannel | null>(null);
   const lastTypingSentRef = useRef<Record<string, number>>({});
   const activeChannelRef = useRef(activeChannelId);
   const chatVisibleRef = useRef(false);
@@ -278,88 +284,108 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!currentUserId) return;
 
-    const presenceChannel = supabase.channel('tt-presence', {
-      config: { presence: { key: currentUserId } },
-    });
+    let active = true;
+    let presenceChannel: RealtimeChannel | null = null;
+    let teamChannel: RealtimeChannel | null = null;
+    let inboxChannel: RealtimeChannel | null = null;
 
-    const syncPresence = () => {
-      try {
-        const state = presenceChannel.presenceState<{ userId?: string }>();
-        const online = new Set<string>(Object.keys(state));
-        online.add(currentUserId);
-        setOnlineUserIds(online);
-      } catch {
-        // Ignore transient presence state reads during reload
+    async function connectRealtime() {
+      const uid = currentUserId;
+      if (!uid) return;
+
+      const nextPresence = await createFreshRealtimeChannel(supabase, 'tt-presence', {
+        config: { presence: { key: uid } },
+      });
+      if (!active) {
+        void supabase.removeChannel(nextPresence);
+        return;
       }
-    };
+      presenceChannel = nextPresence;
 
-    presenceChannel
-      .on('presence', { event: 'sync' }, syncPresence)
-      .on('presence', { event: 'join' }, syncPresence)
-      .on('presence', { event: 'leave' }, syncPresence)
-      .subscribe(async (status) => {
-        if (status === 'SUBSCRIBED') {
-          try {
-            await presenceChannel.track({
-              userId: currentUserId,
-              name: myNameRef.current,
-              onlineAt: new Date().toISOString(),
-            });
-          } catch {
-            // Ignore transient track failures on unload/reload
+      const syncPresence = () => {
+        try {
+          const state = nextPresence.presenceState<{ userId?: string }>();
+          const online = new Set<string>(Object.keys(state));
+          online.add(uid);
+          setOnlineUserIds(online);
+        } catch {
+          // Ignore transient presence state reads during reload
+        }
+      };
+
+      safeSubscribeChannel(
+        nextPresence,
+        (ch) => {
+          ch.on('presence', { event: 'sync' }, syncPresence)
+            .on('presence', { event: 'join' }, syncPresence)
+            .on('presence', { event: 'leave' }, syncPresence);
+        },
+        (status) => {
+          if (status === 'SUBSCRIBED') {
+            void nextPresence
+              .track({
+                userId: uid,
+                name: myNameRef.current,
+                onlineAt: new Date().toISOString(),
+              })
+              .catch(() => {});
           }
         }
+      );
+
+      const nextTeam = await createFreshRealtimeChannel(supabase, 'tt-chat-team', {
+        config: { broadcast: { self: false } },
+      });
+      if (!active) {
+        void supabase.removeChannel(nextTeam);
+        return;
+      }
+      teamChannel = nextTeam;
+      teamChannelRef.current = nextTeam;
+
+      const handleTypingEvent = ({ payload }: { payload: unknown }) => {
+        const data = payload as {
+          channelId: string;
+          senderId: string;
+          senderName: string;
+        } | null;
+        if (!data || data.senderId === uid) return;
+        setTypingByChannel((prev) => ({
+          ...prev,
+          [data.channelId]: {
+            senderId: data.senderId,
+            senderName: data.senderName,
+            expiresAt: Date.now() + 3000,
+          },
+        }));
+      };
+
+      safeSubscribeChannel(nextTeam, (ch) => {
+        ch.on('broadcast', { event: 'chat_message' }, ({ payload }) => {
+          handleIncomingMessage(payload as ChatMessage);
+        }).on('broadcast', { event: 'typing' }, handleTypingEvent);
       });
 
-    const teamChannel = supabase
-      .channel('tt-chat-team', { config: { broadcast: { self: false } } })
-      .on('broadcast', { event: 'chat_message' }, ({ payload }) => {
-        handleIncomingMessage(payload as ChatMessage);
-      })
-      .on('broadcast', { event: 'typing' }, ({ payload }) => {
-        const data = payload as {
-          channelId: string;
-          senderId: string;
-          senderName: string;
-        };
-        if (!data || data.senderId === currentUserId) return;
-        setTypingByChannel((prev) => ({
-          ...prev,
-          [data.channelId]: {
-            senderId: data.senderId,
-            senderName: data.senderName,
-            expiresAt: Date.now() + 3000,
-          },
-        }));
-      })
-      .subscribe();
+      const nextInbox = await createFreshRealtimeChannel(
+        supabase,
+        `tt-chat-user:${uid}`,
+        { config: { broadcast: { self: false } } }
+      );
+      if (!active) {
+        void supabase.removeChannel(nextInbox);
+        return;
+      }
+      inboxChannel = nextInbox;
+      inboxChannelRef.current = nextInbox;
 
-    teamChannelRef.current = teamChannel;
+      safeSubscribeChannel(nextInbox, (ch) => {
+        ch.on('broadcast', { event: 'chat_message' }, ({ payload }) => {
+          handleIncomingMessage(payload as ChatMessage);
+        }).on('broadcast', { event: 'typing' }, handleTypingEvent);
+      });
+    }
 
-    const inboxChannel = supabase
-      .channel(`tt-chat-user:${currentUserId}`, {
-        config: { broadcast: { self: false } },
-      })
-      .on('broadcast', { event: 'chat_message' }, ({ payload }) => {
-        handleIncomingMessage(payload as ChatMessage);
-      })
-      .on('broadcast', { event: 'typing' }, ({ payload }) => {
-        const data = payload as {
-          channelId: string;
-          senderId: string;
-          senderName: string;
-        };
-        if (!data || data.senderId === currentUserId) return;
-        setTypingByChannel((prev) => ({
-          ...prev,
-          [data.channelId]: {
-            senderId: data.senderId,
-            senderName: data.senderName,
-            expiresAt: Date.now() + 3000,
-          },
-        }));
-      })
-      .subscribe();
+    void connectRealtime();
 
     const typingCleanupTimer = setInterval(() => {
       const now = Date.now();
@@ -378,11 +404,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }, 1500);
 
     return () => {
+      active = false;
       clearInterval(typingCleanupTimer);
       teamChannelRef.current = null;
-      void supabase.removeChannel(presenceChannel);
-      void supabase.removeChannel(teamChannel);
-      void supabase.removeChannel(inboxChannel);
+      inboxChannelRef.current = null;
+      if (presenceChannel) void supabase.removeChannel(presenceChannel);
+      if (teamChannel) void supabase.removeChannel(teamChannel);
+      if (inboxChannel) void supabase.removeChannel(inboxChannel);
     };
   }, [currentUserId, handleIncomingMessage]);
 
@@ -441,19 +469,23 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       };
 
       if (channelId === TEAM_CHANNEL_ID) {
-        void teamChannelRef.current?.send({
-          type: 'broadcast',
-          event: 'typing',
-          payload,
-        });
+        void teamChannelRef.current
+          ?.send({
+            type: 'broadcast',
+            event: 'typing',
+            payload,
+          })
+          .catch(() => {});
       } else if (channelId.startsWith('dm:')) {
         const parts = channelId.slice(3).split('__');
         const recipientId = parts[0] === currentUserId ? parts[1] : parts[0];
         if (recipientId) {
-          void supabase
-            .channel(`tt-chat-user:${recipientId}`)
-            .httpSend('typing', payload)
-            .catch(() => {});
+          void sendEphemeralBroadcast(
+            supabase,
+            `tt-chat-user:${recipientId}`,
+            'typing',
+            payload
+          );
         }
       }
     },
@@ -500,19 +532,22 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
       // 2. Immediate Realtime broadcast to recipients & multi-tab inbox
       if (channelId === TEAM_CHANNEL_ID) {
-        void teamChannelRef.current?.send({
-          type: 'broadcast',
-          event: 'chat_message',
-          payload: optimisticMsg,
-        });
-      } else if (recipientId) {
-        void supabase
-          .channel(`tt-chat-user:${recipientId}`)
-          .httpSend('chat_message', optimisticMsg)
+        void teamChannelRef.current
+          ?.send({
+            type: 'broadcast',
+            event: 'chat_message',
+            payload: optimisticMsg,
+          })
           .catch(() => {});
-        void supabase
-          .channel(`tt-chat-user:${currentUserId}`)
-          .httpSend('chat_message', optimisticMsg)
+      } else if (recipientId) {
+        void sendEphemeralBroadcast(
+          supabase,
+          `tt-chat-user:${recipientId}`,
+          'chat_message',
+          optimisticMsg
+        );
+        void inboxChannelRef.current
+          ?.httpSend('chat_message', optimisticMsg)
           .catch(() => {});
       }
 

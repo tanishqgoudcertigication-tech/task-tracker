@@ -18,6 +18,14 @@ import {
   showBrowserTaskNotification,
   type AssignedTaskNotification,
 } from '@/lib/task-notifications';
+import {
+  nextRealtimeInstanceTag,
+  safeSubscribeChannel,
+} from '@/lib/realtime-helper';
+
+export interface NotificationBellDropdownProps {
+  enableLiveMonitor?: boolean;
+}
 
 export interface NotificationItem {
   id: string;
@@ -84,7 +92,9 @@ async function fetchAssignedTasksForUser(
   return (data || []) as Task[];
 }
 
-export function NotificationBellDropdown() {
+export function NotificationBellDropdown({
+  enableLiveMonitor = true,
+}: NotificationBellDropdownProps = {}) {
   const router = useRouter();
   const pathname = usePathname();
   const { user, profile } = useAuth();
@@ -192,9 +202,10 @@ export function NotificationBellDropdown() {
 
     window.addEventListener('tasks-updated', triggerLiveRefresh);
 
-    const channel = supabase
-      .channel(`assigned-tasks-${currentUserId}`)
-      .on(
+    const topicName = `assigned-tasks-${currentUserId}-${nextRealtimeInstanceTag()}`;
+    const channel = supabase.channel(topicName);
+    safeSubscribeChannel(channel, (ch) => {
+      ch.on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'tasks' },
         (payload) => {
@@ -208,8 +219,8 @@ export function NotificationBellDropdown() {
             triggerLiveRefresh();
           }
         }
-      )
-      .subscribe();
+      );
+    });
 
     return () => {
       window.removeEventListener('tasks-updated', triggerLiveRefresh);
@@ -259,7 +270,7 @@ export function NotificationBellDropdown() {
             );
             assignedNotes.forEach((n) => knownTaskIdsRef.current.add(n.taskId));
 
-            if (newlyAssigned.length > 0) {
+            if (enableLiveMonitor && newlyAssigned.length > 0) {
               setLiveToasts((prev) => {
                 const merged = [...prev];
                 newlyAssigned.forEach((item) => {
@@ -453,7 +464,7 @@ export function NotificationBellDropdown() {
       active = false;
       clearInterval(interval);
     };
-  }, [currentUserId, isAdmin, refreshKey, router]);
+  }, [currentUserId, isAdmin, refreshKey, router, enableLiveMonitor]);
 
   // When panel opens: refresh data
   const handleToggle = () => {
@@ -816,71 +827,73 @@ export function NotificationBellDropdown() {
       )}
 
       {/* Accessible Live Toast Region for newly assigned tasks */}
-      <div role="region" aria-label="Task Notifications">
-        <div className="sr-only" aria-live="polite" aria-atomic="true">
-          {liveAnnouncement}
-        </div>
-        <div
-          ref={toastPopoverRef}
-          popover="manual"
-          style={{ inset: 'auto 1rem 1rem auto', margin: 0 }}
-          onMouseEnter={() => setToastPaused(true)}
-          onMouseLeave={() => setToastPaused(false)}
-          onFocusCapture={() => setToastPaused(true)}
-          onBlurCapture={() => setToastPaused(false)}
-          className="fixed bottom-4 right-4 w-[min(360px,calc(100vw-2rem))] bg-transparent border-0 p-0 m-0 flex flex-col gap-2.5 overflow-visible z-[60]"
-        >
-          {liveToasts.map((toast) => (
-            <div
-              key={toast.taskId}
-              className="w-full rounded-2xl bg-[var(--tt-card)] border border-[var(--tt-border)] border-l-4 border-l-[var(--tt-accent)] shadow-[var(--tt-shadow-modal)] p-3.5 text-left"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-[var(--tt-accent)] shrink-0" />
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--tt-accent)]">
-                      Task Assigned
-                    </span>
-                    <span className="text-[10px] text-[var(--tt-text-muted)] font-mono">
-                      · {toast.dateStr}
-                    </span>
+      {enableLiveMonitor && (
+        <div role="region" aria-label="Task Notifications">
+          <div className="sr-only" aria-live="polite" aria-atomic="true">
+            {liveAnnouncement}
+          </div>
+          <div
+            ref={toastPopoverRef}
+            popover="manual"
+            style={{ inset: 'auto 1rem 1rem auto', margin: 0 }}
+            onMouseEnter={() => setToastPaused(true)}
+            onMouseLeave={() => setToastPaused(false)}
+            onFocusCapture={() => setToastPaused(true)}
+            onBlurCapture={() => setToastPaused(false)}
+            className="fixed bottom-4 right-4 w-[min(360px,calc(100vw-2rem))] bg-transparent border-0 p-0 m-0 flex flex-col gap-2.5 overflow-visible z-[60]"
+          >
+            {liveToasts.map((toast) => (
+              <div
+                key={toast.taskId}
+                className="w-full rounded-2xl bg-[var(--tt-card)] border border-[var(--tt-border)] border-l-4 border-l-[var(--tt-accent)] shadow-[var(--tt-shadow-modal)] p-3.5 text-left"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-[var(--tt-accent)] shrink-0" />
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--tt-accent)]">
+                        Task Assigned
+                      </span>
+                      <span className="text-[10px] text-[var(--tt-text-muted)] font-mono">
+                        · {toast.dateStr}
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-[var(--tt-text)] truncate">
+                      {toast.title}
+                    </p>
+                    <p className="text-[11px] text-[var(--tt-text-muted)] truncate">
+                      {toast.subtitle}
+                    </p>
                   </div>
-                  <p className="text-xs font-semibold text-[var(--tt-text)] truncate">
-                    {toast.title}
-                  </p>
-                  <p className="text-[11px] text-[var(--tt-text-muted)] truncate">
-                    {toast.subtitle}
-                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => dismissToast(toast.taskId)}
+                    aria-label="Close notification"
+                    className="shrink-0 px-2 py-1 rounded-md text-[11px] font-medium text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] hover:bg-[var(--tt-surface)] border border-transparent hover:border-[var(--tt-border-subtle)] transition-colors cursor-pointer"
+                  >
+                    Close
+                  </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => dismissToast(toast.taskId)}
-                  aria-label="Close notification"
-                  className="shrink-0 px-2 py-1 rounded-md text-[11px] font-medium text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] hover:bg-[var(--tt-surface)] border border-transparent hover:border-[var(--tt-border-subtle)] transition-colors cursor-pointer"
-                >
-                  Close
-                </button>
+                <div className="mt-2.5 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markTaskAsSeen(toast.taskId);
+                      dismissToast(toast.taskId);
+                      router.push(toast.href);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--tt-accent)]/15 hover:bg-[var(--tt-accent)]/25 text-[var(--tt-accent)] text-[11px] font-semibold transition-colors cursor-pointer"
+                  >
+                    View task →
+                  </button>
+                </div>
               </div>
-
-              <div className="mt-2.5 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    markTaskAsSeen(toast.taskId);
-                    dismissToast(toast.taskId);
-                    router.push(toast.href);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-[var(--tt-accent)]/15 hover:bg-[var(--tt-accent)]/25 text-[var(--tt-accent)] text-[11px] font-semibold transition-colors cursor-pointer"
-                >
-                  View task →
-                </button>
-              </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
