@@ -13,6 +13,7 @@ import { useRouter } from 'next/navigation';
 import { supabase, fetchProfileByUserId } from '@/lib/supabase';
 import { useAuth } from '@/context/auth-context';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { SecuredLine } from '@/components/ui/secured-line';
 
 let introSeenListeners: Array<() => void> = [];
 function notifyIntroSeen() {
@@ -605,6 +606,11 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
               <p className="text-xs text-[var(--tt-text-muted)]">
                 No account? Ask your admin to add you.
               </p>
+            </div>
+
+            {/* Secured connection line */}
+            <div className="pt-2 border-t border-[var(--tt-border-subtle)]">
+              <SecuredLine />
             </div>
 
             {/* Replay intro text link */}

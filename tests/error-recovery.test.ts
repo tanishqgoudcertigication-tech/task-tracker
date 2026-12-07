@@ -101,4 +101,16 @@ describe('route error boundaries, SSR reload safety & proxy pass-through', () =>
     expect(upperRes.status).toBe(308);
     expect(upperRes.headers.get('location')).toBe('https://task-tracker-phi-self.vercel.app/admin');
   });
+
+  it('renders SecuredLine notice cleanly for auth and workspace views', async () => {
+    const { SecuredLine } = await import('@/components/ui/secured-line');
+
+    const defaultHtml = renderToStaticMarkup(React.createElement(SecuredLine));
+    expect(defaultHtml).toContain('Secured with encrypted HTTPS &amp; role-protected access');
+
+    const customHtml = renderToStaticMarkup(
+      React.createElement(SecuredLine, { label: 'Task Tracker · Secured HTTPS' })
+    );
+    expect(customHtml).toContain('Task Tracker · Secured HTTPS');
+  });
 });

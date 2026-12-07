@@ -7,6 +7,7 @@ import { useAuth } from '@/context/auth-context';
 import { NotificationBellDropdown } from '@/components/ui/notifications-dropdown';
 import { QuickChatHeaderButton } from '@/components/ui/quick-chat-widget';
 import { ThemeSelector, ThemeToggle } from '@/components/ui/theme-toggle';
+import { SecuredLine } from '@/components/ui/secured-line';
 
 interface DashboardShellProps {
   children: ReactNode;
@@ -206,6 +207,11 @@ export function DashboardShell({
       <div className={`w-full max-w-7xl mx-auto flex-1 mt-6 ${!isAdmin ? 'pb-20 sm:pb-0' : ''}`}>
         {children}
       </div>
+
+      {/* Subtle Secured Footer Line */}
+      <footer className={`w-full max-w-7xl mx-auto mt-8 pt-4 border-t border-[var(--tt-border-subtle)] ${!isAdmin ? 'pb-20 sm:pb-0' : ''}`}>
+        <SecuredLine label="Task Tracker · Secured HTTPS & Private Workspace Access" />
+      </footer>
 
       {/* Teammates Mobile Frosted Bottom Nav */}
       {!isAdmin && (

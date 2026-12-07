@@ -3,6 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { SecuredLine } from '@/components/ui/secured-line';
 
 interface AuthCardShellProps {
   eyebrow?: string;
@@ -95,6 +96,10 @@ export function AuthCardShell({
           </div>
 
           {children}
+
+          <div className="mt-5 pt-3 border-t border-[var(--tt-border-subtle)]">
+            <SecuredLine />
+          </div>
         </section>
       </main>
     </div>
