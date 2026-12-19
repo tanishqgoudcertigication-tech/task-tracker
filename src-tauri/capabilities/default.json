@@ -1,0 +1,32 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Least-privilege capabilities for Task Tracker main window trusting only the exact production origin.",
+  "windows": ["main"],
+  "remote": {
+    "urls": [
+      "https://task-tracker-phi-self.vercel.app",
+      "https://task-tracker-phi-self.vercel.app/*"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-unminimize",
+    "notification:default",
+    "autostart:allow-enable",
+    "autostart:allow-disable",
+    "autostart:allow-is-enabled",
+    "updater:allow-check",
+    "updater:allow-download",
+    "updater:allow-install",
+    "updater:allow-download-and-install",
+    "process:allow-restart",
+    "opener:allow-open-url",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister"
+  ]
+}

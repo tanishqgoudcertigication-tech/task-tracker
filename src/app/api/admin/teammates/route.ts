@@ -37,14 +37,11 @@ export async function GET(request: NextRequest) {
     const teammates = profiles.map((p) => {
       const authUser = authUsers.find((u) => u.id === p.id);
       const meta = authUser?.user_metadata || {};
-      const password = (meta.initial_password as string) || null;
-
       return {
         id: p.id,
         name: p.name || meta.name || p.email,
         email: p.email || authUser?.email || '',
         role: p.role,
-        password,
       };
     });
 
@@ -98,22 +95,15 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    const existingMeta = userRes.user.user_metadata || {};
-
-    // Update password and store in user_metadata
     const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(userId, {
       password,
-      user_metadata: {
-        ...existingMeta,
-        initial_password: password,
-      },
     });
 
     if (updateErr) {
       return NextResponse.json({ error: updateErr.message }, { status: 400 });
     }
 
-    return NextResponse.json({ success: true, userId, password });
+    return NextResponse.json({ success: true, userId });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Internal server error';
     return NextResponse.json({ error: msg }, { status: 500 });

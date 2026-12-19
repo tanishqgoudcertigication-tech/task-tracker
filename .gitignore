@@ -44,3 +44,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# tauri desktop build artifacts & private signing keys
+src-tauri/target/
+src-tauri/gen/
+*.key
+!*.key.pub

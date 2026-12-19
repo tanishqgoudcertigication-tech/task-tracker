@@ -8,10 +8,11 @@ import {
 const PROOFS_BUCKET = 'proofs';
 const CHAT_PREFIX = 'chat-messages';
 const MAX_IMMUTABLE_MSG_CACHE = 2000;
-const CHANNEL_LIST_CACHE_TTL_MS = 2500;
+const CHANNEL_LIST_CACHE_TTL_MS = 4000;
 
 const immutableMessageCache = new Map<string, ChatMessage>();
 const channelListCache = new Map<string, { messages: ChatMessage[]; expiresAt: number }>();
+const inFlightChannelLoads = new Map<string, Promise<ChatMessage[]>>();
 
 function isTestEnv(): boolean {
   return Boolean(process.env.VITEST);
@@ -28,6 +29,7 @@ function setCachedMessage(path: string, msg: ChatMessage): void {
 export function clearServerChatCache(): void {
   immutableMessageCache.clear();
   channelListCache.clear();
+  inFlightChannelLoads.clear();
 }
 
 function isValidStoredMessage(obj: unknown): obj is ChatMessage {
@@ -94,62 +96,80 @@ export async function listChannelMessages(
 
   const boundedLimit = Math.min(Math.max(1, Math.floor(limit)), 200);
   const now = Date.now();
+  const useCache = !isTestEnv();
 
-  if (!isTestEnv()) {
+  if (useCache) {
     const cached = channelListCache.get(storageKey);
     if (cached && now < cached.expiresAt) {
       return cached.messages.slice(-boundedLimit);
     }
+    const existingFlight = inFlightChannelLoads.get(`${storageKey}:${boundedLimit}`);
+    if (existingFlight) {
+      return await existingFlight;
+    }
   }
 
-  const folder = `${CHAT_PREFIX}/${storageKey}`;
-  const { data: entries, error: listError } = await supabaseAdmin.storage
-    .from(PROOFS_BUCKET)
-    .list(folder, {
-      limit: boundedLimit,
-      sortBy: { column: 'name', order: 'desc' },
-    });
+  const runLoad = async (): Promise<ChatMessage[]> => {
+    const folder = `${CHAT_PREFIX}/${storageKey}`;
+    const { data: entries, error: listError } = await supabaseAdmin.storage
+      .from(PROOFS_BUCKET)
+      .list(folder, {
+        limit: boundedLimit,
+        sortBy: { column: 'name', order: 'desc' },
+      });
 
-  if (listError || !entries || entries.length === 0) {
-    return [];
+    if (listError || !entries || entries.length === 0) {
+      return [];
+    }
+
+    const jsonEntries = entries.filter((entry) => entry.name.endsWith('.json'));
+    const loaded = await Promise.all(
+      jsonEntries.map(async (entry): Promise<ChatMessage | null> => {
+        const fullPath = `${folder}/${entry.name}`;
+        if (useCache) {
+          const hit = immutableMessageCache.get(fullPath);
+          if (hit) return hit;
+        }
+
+        const { data: blob, error } = await supabaseAdmin.storage
+          .from(PROOFS_BUCKET)
+          .download(fullPath);
+        if (error || !blob) return null;
+
+        try {
+          const raw = JSON.parse(await blob.text());
+          if (!isValidStoredMessage(raw)) return null;
+          if (useCache) setCachedMessage(fullPath, raw);
+          return raw;
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    const valid = mergeChatMessages(
+      [],
+      loaded.filter((m): m is ChatMessage => m !== null)
+    );
+
+    if (useCache) {
+      channelListCache.set(storageKey, {
+        messages: valid,
+        expiresAt: Date.now() + CHANNEL_LIST_CACHE_TTL_MS,
+      });
+    }
+
+    return valid.slice(-boundedLimit);
+  };
+
+  if (!useCache) {
+    return await runLoad();
   }
 
-  const jsonEntries = entries.filter((entry) => entry.name.endsWith('.json'));
-  const loaded = await Promise.all(
-    jsonEntries.map(async (entry): Promise<ChatMessage | null> => {
-      const fullPath = `${folder}/${entry.name}`;
-      if (!isTestEnv()) {
-        const hit = immutableMessageCache.get(fullPath);
-        if (hit) return hit;
-      }
-
-      const { data: blob, error } = await supabaseAdmin.storage
-        .from(PROOFS_BUCKET)
-        .download(fullPath);
-      if (error || !blob) return null;
-
-      try {
-        const raw = JSON.parse(await blob.text());
-        if (!isValidStoredMessage(raw)) return null;
-        if (!isTestEnv()) setCachedMessage(fullPath, raw);
-        return raw;
-      } catch {
-        return null;
-      }
-    })
-  );
-
-  const valid = mergeChatMessages(
-    [],
-    loaded.filter((m): m is ChatMessage => m !== null)
-  );
-
-  if (!isTestEnv()) {
-    channelListCache.set(storageKey, {
-      messages: valid,
-      expiresAt: Date.now() + CHANNEL_LIST_CACHE_TTL_MS,
-    });
-  }
-
-  return valid.slice(-boundedLimit);
+  const flightKey = `${storageKey}:${boundedLimit}`;
+  const promise = runLoad().finally(() => {
+    inFlightChannelLoads.delete(flightKey);
+  });
+  inFlightChannelLoads.set(flightKey, promise);
+  return await promise;
 }

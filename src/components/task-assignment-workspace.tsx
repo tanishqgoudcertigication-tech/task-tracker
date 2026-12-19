@@ -9,20 +9,34 @@ import { Modal } from '@/components/ui/modal';
 import { Toast } from '@/components/ui/toast';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/empty-state';
-import { PhotoPicker } from '@/components/ui/photo-picker';
+import { PhotoPicker, type SelectedPhotoAttachment } from '@/components/ui/photo-picker';
 import { PhotoLightbox } from '@/components/ui/photo-lightbox';
+import { AttachmentThumb } from '@/components/ui/attachment-thumb';
 import { TaskProgressPill } from '@/components/ui/task-progress-pill';
 import { useAuth } from '@/context/auth-context';
 import { supabase, Profile } from '@/lib/supabase';
 import { type TaskWithProgress } from '@/lib/task-progress';
-import { uploadTaskPhoto } from '@/lib/photos';
+import { uploadMultipleTaskPhotos } from '@/lib/photos';
+import {
+  extractFilesFromDrop,
+  extractFilesFromFileList,
+  partitionValidCsvFiles,
+  type ExtractedFileItem,
+} from '@/lib/file-upload';
 import {
   summarizeAndPlanTasks,
   rebuildTaskSummary,
   type SummarizedTaskPlan,
   type SummarizedTaskItem,
 } from '@/lib/task-summarizer';
-import { getCachedValue, setCachedValue, invalidateCachePrefixes } from '@/lib/client-cache';
+import {
+  coalesceRequest,
+  getCachedValue,
+  isCacheFresh,
+  setCachedValue,
+  invalidateCachePrefixes,
+} from '@/lib/client-cache';
+import { fetchTeamUsersCached, getAccessTokenCoalesced } from '@/lib/api-client';
 import {
   getTodayIST,
   formatISTDisplayDate,
@@ -83,16 +97,18 @@ export function TaskAssignmentWorkspace({
   const briefTextareaRef = useRef<HTMLTextAreaElement>(null);
   const validationDialogRef = useRef<HTMLDialogElement>(null);
 
-  // Assignment photo state
-  const [selectedPhotoFile, setSelectedPhotoFile] = useState<File | null>(null);
-  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  // Assignment multi-photo / folder state
+  const [selectedPhotos, setSelectedPhotos] = useState<SelectedPhotoAttachment[]>([]);
+  const selectedPhotosRef = useRef<SelectedPhotoAttachment[]>([]);
 
   const [submittingTask, setSubmittingTask] = useState(false);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // CSV upload state (admin only)
-  const [csvFile, setCsvFile] = useState<File | null>(null);
+  // CSV multi-file & folder upload state (admin only)
+  const csvFolderInputId = useId();
+  const [csvFilesLabel, setCsvFilesLabel] = useState<string | null>(null);
+  const [csvDragging, setCsvDragging] = useState(false);
   const [csvRows, setCsvRows] = useState<CSVTaskRow[]>([]);
   const [csvHasErrors, setCsvHasErrors] = useState(false);
   const [csvErrorSummary, setCsvErrorSummary] = useState<string | null>(null);
@@ -132,18 +148,23 @@ export function TaskAssignmentWorkspace({
     title: string;
     subtitle?: string | null;
     url: string | null;
+    urls?: string[] | null;
   } | null>(null);
 
   const [refreshKey, setRefreshKey] = useState(0);
 
-  // Clean up local object URL when preview changes or unmounts
+  useEffect(() => {
+    selectedPhotosRef.current = selectedPhotos;
+  }, [selectedPhotos]);
+
+  // Clean up local object URLs when component unmounts
   useEffect(() => {
     return () => {
-      if (photoPreviewUrl) {
-        URL.revokeObjectURL(photoPreviewUrl);
+      for (const item of selectedPhotosRef.current) {
+        URL.revokeObjectURL(item.previewUrl);
       }
     };
-  }, [photoPreviewUrl]);
+  }, []);
 
   const membersById = useMemo(() => {
     const map: Record<string, Profile> = {};
@@ -168,30 +189,18 @@ export function TaskAssignmentWorkspace({
   }, [members]);
 
   const getAccessToken = async (): Promise<string | null> => {
-    const { data } = await supabase.auth.getSession();
-    return data.session?.access_token ?? null;
+    return getAccessTokenCoalesced();
   };
 
-  // Load all team members via authenticated API with cache hydration
+  // Load all team members via shared deduplicated cache
   useEffect(() => {
     let ignore = false;
-    const cacheKey = 'shared:users';
 
     async function loadMembers() {
       try {
-        const token = (await supabase.auth.getSession()).data.session?.access_token;
-        if (!token) return;
-
-        const res = await fetch('/api/users', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (Array.isArray(data.users)) {
-          setCachedValue(cacheKey, data.users, 60_000);
-          if (!ignore) {
-            setMembers(data.users);
-          }
+        const users = await fetchTeamUsersCached();
+        if (!ignore && users.length > 0) {
+          setMembers(users);
         }
       } catch (err) {
         console.error('Error loading members:', err);
@@ -241,32 +250,37 @@ export function TaskAssignmentWorkspace({
       if (cached && refreshKey === 0) {
         setTasks(cached);
         setTasksLoading(false);
+        if (isCacheFresh(cacheKey, 20_000)) {
+          return;
+        }
       }
 
       try {
-        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        const token = await getAccessTokenCoalesced();
         if (!token) {
           if (!ignore) setTasksLoading(false);
           return;
         }
 
-        const res = await fetch(
-          `/api/tasks?startDate=${encodeURIComponent(firstDayOfMonth)}&endDate=${encodeURIComponent(lastDayOfMonth)}&includeProgress=1`,
-          {
-            headers: { Authorization: `Bearer ${token}` },
+        const fetched = await coalesceRequest(cacheKey, async () => {
+          const res = await fetch(
+            `/api/tasks?startDate=${encodeURIComponent(firstDayOfMonth)}&endDate=${encodeURIComponent(lastDayOfMonth)}&includeProgress=1`,
+            {
+              headers: { Authorization: `Bearer ${token}` },
+            }
+          );
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.error || 'Failed to load tasks.');
           }
-        );
-        const data = await res.json().catch(() => ({}));
+          const rows = Array.isArray(data.tasks) ? (data.tasks as TaskWithProgress[]) : [];
+          setCachedValue(cacheKey, rows);
+          return rows;
+        });
 
         if (!ignore) {
-          if (!res.ok) {
-            setTasksError(data.error || 'Failed to load tasks.');
-          } else {
-            const fetched = Array.isArray(data.tasks) ? (data.tasks as TaskWithProgress[]) : [];
-            setCachedValue(cacheKey, fetched);
-            setTasks(fetched);
-            setTasksError(null);
-          }
+          setTasks(fetched);
+          setTasksError(null);
           setTasksLoading(false);
         }
       } catch (err: unknown) {
@@ -320,11 +334,22 @@ export function TaskAssignmentWorkspace({
   }, [filteredTasks, currentPage]);
 
   const clearSelectedPhoto = () => {
-    if (photoPreviewUrl) {
-      URL.revokeObjectURL(photoPreviewUrl);
+    for (const item of selectedPhotos) {
+      URL.revokeObjectURL(item.previewUrl);
     }
-    setSelectedPhotoFile(null);
-    setPhotoPreviewUrl(null);
+    setSelectedPhotos([]);
+  };
+
+  const appendSelectedPhotos = (incoming: SelectedPhotoAttachment[]) => {
+    setSelectedPhotos((prev) => [...prev, ...incoming].slice(0, 10));
+  };
+
+  const removeSelectedPhotoById = (id: string) => {
+    setSelectedPhotos((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
+    });
   };
 
   // Handle single or daily recurring task creation (for anyone!)
@@ -351,10 +376,17 @@ export function TaskAssignmentWorkspace({
         throw new Error('Your session expired. Please sign in again.');
       }
 
-      let uploadedPhotoPath: string | null = null;
-      if (selectedPhotoFile) {
-        const uploadResult = await uploadTaskPhoto(selectedPhotoFile, 'assigned', token);
-        uploadedPhotoPath = uploadResult.path;
+      const filesToUpload = selectedPhotos
+        .map((item) => item.file)
+        .filter((f): f is File => Boolean(f));
+      let uploadedPhotoPaths: string[] = [];
+      if (filesToUpload.length > 0) {
+        const uploadResult = await uploadMultipleTaskPhotos(
+          filesToUpload,
+          'assigned',
+          token
+        );
+        uploadedPhotoPaths = uploadResult.paths;
       }
 
       const res = await fetch('/api/tasks', {
@@ -369,7 +401,8 @@ export function TaskAssignmentWorkspace({
           assignedTo: taskAssignee || null,
           repeatDaily,
           repeatDays,
-          photoPath: uploadedPhotoPath,
+          photoPath: uploadedPhotoPaths[0] ?? null,
+          photoPaths: uploadedPhotoPaths.length > 0 ? uploadedPhotoPaths : undefined,
         }),
       });
 
@@ -381,7 +414,12 @@ export function TaskAssignmentWorkspace({
       const assigneeLabel = taskAssignee
         ? membersById[taskAssignee]?.name || membersById[taskAssignee]?.email || 'selected teammate'
         : 'Everyone';
-      const photoNote = uploadedPhotoPath ? ' with photo' : '';
+      const photoNote =
+        uploadedPhotoPaths.length === 1
+          ? ' with photo'
+          : uploadedPhotoPaths.length > 1
+            ? ` with ${uploadedPhotoPaths.length} photos`
+            : '';
 
       if (repeatDaily) {
         setFormSuccess(
@@ -407,30 +445,85 @@ export function TaskAssignmentWorkspace({
     }
   };
 
-  // CSV upload handlers (admin view)
-  const handleCSVChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  // Multi-CSV / folder upload processor (admin view)
+  const processCsvEntries = async (extracted: ExtractedFileItem[]) => {
     setCsvSuccess(null);
     setCsvErrorSummary(null);
 
-    if (!file) {
-      setCsvFile(null);
+    if (extracted.length === 0) {
+      setCsvFilesLabel(null);
       setCsvRows([]);
       setCsvHasErrors(false);
+      setCsvTotalValid(0);
       return;
     }
 
-    setCsvFile(file);
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const text = event.target?.result as string;
-      const parseResult = parseAndValidateCSV(text, membersByEmail);
-      setCsvRows(parseResult.rows);
-      setCsvHasErrors(parseResult.hasErrors);
-      setCsvTotalValid(parseResult.totalValid);
-      setCsvErrorSummary(parseResult.errorSummary);
-    };
-    reader.readAsText(file);
+    const { accepted, rejected, truncatedCount } = partitionValidCsvFiles(extracted);
+    if (accepted.length === 0) {
+      setCsvFilesLabel(null);
+      setCsvRows([]);
+      setCsvHasErrors(true);
+      setCsvTotalValid(0);
+      setCsvErrorSummary(
+        rejected[0]
+          ? `No valid CSV files found (${rejected[0].name}: ${rejected[0].reason}).`
+          : 'No valid .csv files found in selection.'
+      );
+      return;
+    }
+
+    const texts = await Promise.all(accepted.map((item) => item.file.text()));
+    const mergedRows: CSVTaskRow[] = [];
+    const errorNotes: string[] = [];
+    let anyErrors = false;
+    let validCount = 0;
+
+    accepted.forEach((item, idx) => {
+      const parsed = parseAndValidateCSV(texts[idx], membersByEmail);
+      mergedRows.push(...parsed.rows);
+      validCount += parsed.totalValid;
+      if (parsed.hasErrors) {
+        anyErrors = true;
+        if (parsed.errorSummary) {
+          errorNotes.push(
+            accepted.length > 1 ? `${item.relativePath}: ${parsed.errorSummary}` : parsed.errorSummary
+          );
+        }
+      }
+    });
+
+    if (rejected.length > 0) {
+      errorNotes.push(
+        `Skipped ${rejected.length} non-CSV or empty ${rejected.length === 1 ? 'file' : 'files'}`
+      );
+    }
+    if (truncatedCount > 0) {
+      errorNotes.push(`Processed first ${accepted.length} CSV files`);
+    }
+
+    setCsvFilesLabel(
+      accepted.length === 1
+        ? accepted[0].relativePath
+        : `${accepted.length} CSV files (${mergedRows.length} rows)`
+    );
+    setCsvRows(mergedRows);
+    setCsvHasErrors(anyErrors);
+    setCsvTotalValid(validCount);
+    setCsvErrorSummary(errorNotes.length > 0 ? errorNotes.join(' · ') : null);
+  };
+
+  const handleCSVChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const extracted = extractFilesFromFileList(e.target.files);
+    void processCsvEntries(extracted);
+    e.target.value = '';
+  };
+
+  const handleCSVDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCsvDragging(false);
+    const extracted = await extractFilesFromDrop(e.dataTransfer);
+    await processCsvEntries(extracted);
   };
 
   const handleConfirmCSV = async () => {
@@ -462,7 +555,7 @@ export function TaskAssignmentWorkspace({
       if (!res.ok) throw new Error(data.error || 'CSV import failed.');
 
       setCsvSuccess(`Successfully imported ${data.count ?? csvRows.length} tasks from CSV!`);
-      setCsvFile(null);
+      setCsvFilesLabel(null);
       setCsvRows([]);
       setCsvHasErrors(false);
       invalidateCachePrefixes(['tasks:', 'tasks-progress:', 'today:', 'calendar:', 'admin:', 'reports:', 'notifications:']);
@@ -598,10 +691,17 @@ export function TaskAssignmentWorkspace({
       const token = await getAccessToken();
       if (!token) throw new Error('Your session expired. Please sign in again.');
 
-      let uploadedPhotoPath: string | null = null;
-      if (selectedPhotoFile) {
-        const uploadResult = await uploadTaskPhoto(selectedPhotoFile, 'assigned', token);
-        uploadedPhotoPath = uploadResult.path;
+      const filesToUpload = selectedPhotos
+        .map((item) => item.file)
+        .filter((f): f is File => Boolean(f));
+      let uploadedPhotoPaths: string[] = [];
+      if (filesToUpload.length > 0) {
+        const uploadResult = await uploadMultipleTaskPhotos(
+          filesToUpload,
+          'assigned',
+          token
+        );
+        uploadedPhotoPaths = uploadResult.paths;
       }
 
       const res = await fetch('/api/tasks', {
@@ -614,7 +714,8 @@ export function TaskAssignmentWorkspace({
           source: 'summarizer',
           confirmedByGiver: true,
           batchSummary: draftPlan.overview,
-          photoPath: uploadedPhotoPath,
+          photoPath: uploadedPhotoPaths[0] ?? null,
+          photoPaths: uploadedPhotoPaths.length > 0 ? uploadedPhotoPaths : undefined,
           tasks: activeRows.map((r) => ({
             date: r.date,
             title: r.title.trim(),
@@ -851,18 +952,15 @@ export function TaskAssignmentWorkspace({
                 </div>
               </div>
 
-              {/* Optional Reference Photo for Task to be Assigned */}
+              {/* Optional Multi-File / Folder Reference Photos for Task */}
               <PhotoPicker
-                label="Task Reference Photo (Optional)"
-                previewUrl={photoPreviewUrl}
-                fileName={selectedPhotoFile?.name ?? null}
+                multiple
+                label="Task Reference Photos or Folder (Optional)"
+                attachments={selectedPhotos}
                 disabled={submittingTask}
-                onSelect={(file, previewUrl) => {
-                  if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
-                  setSelectedPhotoFile(file);
-                  setPhotoPreviewUrl(previewUrl);
-                }}
-                onRemove={clearSelectedPhoto}
+                onSelectFiles={appendSelectedPhotos}
+                onRemoveItem={removeSelectedPhotoById}
+                onClearAll={clearSelectedPhoto}
               />
 
               {/* Repeat Daily Option & Submit */}
@@ -986,16 +1084,13 @@ export function TaskAssignmentWorkspace({
               </div>
 
               <PhotoPicker
-                label="Shared Reference Photo for Summarized Tasks (Optional)"
-                previewUrl={photoPreviewUrl}
-                fileName={selectedPhotoFile?.name ?? null}
+                multiple
+                label="Shared Reference Photos or Folder (Optional)"
+                attachments={selectedPhotos}
                 disabled={confirmingBatch}
-                onSelect={(file, previewUrl) => {
-                  if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
-                  setSelectedPhotoFile(file);
-                  setPhotoPreviewUrl(previewUrl);
-                }}
-                onRemove={clearSelectedPhoto}
+                onSelectFiles={appendSelectedPhotos}
+                onRemoveItem={removeSelectedPhotoById}
+                onClearAll={clearSelectedPhoto}
               />
 
               <div className="pt-4 border-t border-[var(--tt-border-subtle)] flex items-center justify-between gap-3">
@@ -1012,27 +1107,75 @@ export function TaskAssignmentWorkspace({
               {csvSuccess && <Toast type="success" message={csvSuccess} />}
               {csvErrorSummary && <Toast type="error" message={csvErrorSummary} />}
 
-              <div className="space-y-2">
-                <label
-                  htmlFor={fileInputId}
-                  className="group relative w-full p-8 rounded-2xl border-2 border-dashed border-[var(--tt-border)] hover:border-[var(--tt-accent)] bg-[var(--tt-surface)]/40 hover:bg-[var(--tt-surface)]/70 transition-all flex flex-col items-center justify-center text-center cursor-pointer"
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setCsvDragging(true);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setCsvDragging(false);
+                  }
+                }}
+                onDrop={(e) => void handleCSVDrop(e)}
+                className="space-y-2"
+              >
+                <div
+                  className={`group relative w-full p-7 rounded-2xl border-2 border-dashed transition-all flex flex-col items-center justify-center text-center ${
+                    csvDragging
+                      ? 'border-[var(--tt-accent)] bg-[var(--tt-accent)]/10'
+                      : 'border-[var(--tt-border)] hover:border-[var(--tt-accent)] bg-[var(--tt-surface)]/40 hover:bg-[var(--tt-surface)]/70'
+                  }`}
                 >
-                  <div className="w-12 h-12 rounded-full bg-[var(--tt-card)] border border-[var(--tt-border-subtle)] flex items-center justify-center mb-3 group-hover:scale-105 group-hover:border-[var(--tt-accent)] transition-all">
-                    <svg className="w-5 h-5 text-[var(--tt-text-muted)] group-hover:text-[var(--tt-accent)] transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <div className="w-12 h-12 rounded-full bg-[var(--tt-card)] border border-[var(--tt-border-subtle)] flex items-center justify-center mb-3">
+                    <svg className="w-5 h-5 text-[var(--tt-text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
                     </svg>
                   </div>
                   <span className="text-xs font-medium text-[var(--tt-text)] block mb-1">
-                    {csvFile ? csvFile.name : 'Choose CSV file to upload'}
+                    {csvFilesLabel
+                      ? csvFilesLabel
+                      : csvDragging
+                        ? 'Drop CSV files or folder here'
+                        : 'Drop CSV files/folder here, or choose below'}
                   </span>
-                  <span className="text-[11px] text-[var(--tt-text-muted)]">
+                  <span className="text-[11px] text-[var(--tt-text-muted)] mb-3">
                     Columns required: <code className="bg-[var(--tt-card)] px-1.5 py-0.5 rounded text-[var(--tt-text)] border border-[var(--tt-border-subtle)]">date,title,assigned_email</code>
                   </span>
-                </label>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    <label
+                      htmlFor={fileInputId}
+                      className="px-3.5 py-1.5 rounded-xl bg-[var(--tt-card)] border border-[var(--tt-border)] hover:border-[var(--tt-accent)] text-xs font-medium text-[var(--tt-text)] transition-colors cursor-pointer"
+                    >
+                      Choose CSV file(s)
+                    </label>
+                    <label
+                      htmlFor={csvFolderInputId}
+                      className="px-3.5 py-1.5 rounded-xl bg-[var(--tt-card)] border border-[var(--tt-border)] hover:border-[var(--tt-accent)] text-xs font-medium text-[var(--tt-text)] transition-colors cursor-pointer"
+                    >
+                      Upload CSV folder
+                    </label>
+                  </div>
+                </div>
                 <input
                   id={fileInputId}
                   type="file"
+                  multiple
                   accept=".csv,text/csv"
+                  onChange={handleCSVChange}
+                  className="sr-only"
+                />
+                <input
+                  ref={(el) => {
+                    if (el) {
+                      el.setAttribute('webkitdirectory', '');
+                      el.setAttribute('directory', '');
+                    }
+                  }}
+                  id={csvFolderInputId}
+                  type="file"
+                  multiple
+                  aria-label="Upload folder containing CSV files"
                   onChange={handleCSVChange}
                   className="sr-only"
                 />
@@ -1095,7 +1238,9 @@ export function TaskAssignmentWorkspace({
                     <Button
                       variant="secondary"
                       onClick={() => {
-                        setCsvFile(null);
+                        setCsvFilesLabel(null);
+                        setCsvErrorSummary(null);
+                        setCsvTotalValid(0);
                         setCsvRows([]);
                         setCsvHasErrors(false);
                       }}
@@ -1239,23 +1384,26 @@ export function TaskAssignmentWorkspace({
                                   type="button"
                                   onClick={() =>
                                     setLightboxPhoto({
-                                      title: `${task.title} — Reference Photo`,
+                                      title: `${task.title} — Reference Photos`,
                                       subtitle: `${task.date}${task.assigned_by_name ? ` · Assigned by ${task.assigned_by_name}` : ''}`,
                                       url: task.photo_url ?? null,
+                                      urls: task.photo_urls ?? (task.photo_url ? [task.photo_url] : null),
                                     })
                                   }
-                                  aria-label={`View assigned photo for ${task.title}`}
-                                  className="rounded-lg overflow-hidden border border-[var(--tt-border)] hover:border-[var(--tt-accent)] transition-colors cursor-pointer"
+                                  aria-label={`View assigned file for ${task.title}`}
+                                  className="relative rounded-lg overflow-hidden border border-[var(--tt-border)] hover:border-[var(--tt-accent)] transition-colors cursor-pointer"
                                 >
-                                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                                  <img
+                                  <AttachmentThumb
                                     src={task.photo_url}
-                                    alt={`Task reference photo for ${task.title}`}
-                                    width={36}
-                                    height={36}
-                                    loading="lazy"
+                                    alt={`Task reference file for ${task.title}`}
+                                    size={36}
                                     className="w-9 h-9 object-cover"
                                   />
+                                  {task.photo_urls && task.photo_urls.length > 1 && (
+                                    <span className="absolute bottom-0 right-0 px-1 bg-black/75 text-white text-[9px] font-bold rounded-tl">
+                                      +{task.photo_urls.length - 1}
+                                    </span>
+                                  )}
                                 </button>
                               )}
                               {task.completion_photo_url && (
@@ -1263,21 +1411,18 @@ export function TaskAssignmentWorkspace({
                                   type="button"
                                   onClick={() =>
                                     setLightboxPhoto({
-                                      title: `${task.title} — Completion Photo`,
+                                      title: `${task.title} — Completion Proof`,
                                       subtitle: `${task.date} · Submitted Proof`,
                                       url: task.completion_photo_url ?? null,
                                     })
                                   }
-                                  aria-label={`View completion photo for ${task.title}`}
+                                  aria-label={`View completion proof for ${task.title}`}
                                   className="rounded-lg overflow-hidden border border-[#34C759]/50 hover:border-[#34C759] transition-colors cursor-pointer"
                                 >
-                                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                                  <img
+                                  <AttachmentThumb
                                     src={task.completion_photo_url}
-                                    alt={`Completion proof photo for ${task.title}`}
-                                    width={36}
-                                    height={36}
-                                    loading="lazy"
+                                    alt={`Completion proof for ${task.title}`}
+                                    size={36}
                                     className="w-9 h-9 object-cover"
                                   />
                                 </button>
@@ -1513,6 +1658,7 @@ export function TaskAssignmentWorkspace({
         title={lightboxPhoto?.title || 'Task Photo'}
         subtitle={lightboxPhoto?.subtitle}
         imageUrl={lightboxPhoto?.url ?? null}
+        imageUrls={lightboxPhoto?.urls}
       />
 
       {/* Native <dialog> Validation Modal for Summarized Task Assignments */}

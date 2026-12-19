@@ -7,10 +7,13 @@ import { useAuth } from '@/context/auth-context';
 import { supabase, type Task } from '@/lib/supabase';
 import { getTodayIST, formatISTDisplayDate } from '@/lib/date';
 import {
+  coalesceRequest,
   getCachedValue,
   setCachedValue,
+  isCacheFresh,
   invalidateCachePrefixes,
 } from '@/lib/client-cache';
+import { getAccessTokenCoalesced } from '@/lib/api-client';
 import {
   loadSeenTaskIds,
   saveSeenTaskIds,
@@ -59,37 +62,41 @@ async function fetchAssignedTasksForUser(
   startDateIST: string,
   endDateIST: string
 ): Promise<Task[]> {
-  try {
-    const { data: sessionData } = await supabase.auth.getSession();
-    const token = sessionData.session?.access_token;
-    if (token) {
-      const res = await fetch(
-        `/api/tasks?startDate=${encodeURIComponent(startDateIST)}&endDate=${encodeURIComponent(endDateIST)}`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
+  return coalesceRequest(
+    `notif-tasks:${userId}:${startDateIST}:${endDateIST}`,
+    async () => {
+      try {
+        const token = await getAccessTokenCoalesced();
+        if (token) {
+          const res = await fetch(
+            `/api/tasks?startDate=${encodeURIComponent(startDateIST)}&endDate=${encodeURIComponent(endDateIST)}`,
+            {
+              headers: { Authorization: `Bearer ${token}` },
+            }
+          );
+          if (res.ok) {
+            const json = await res.json();
+            if (Array.isArray(json.tasks)) {
+              return json.tasks as Task[];
+            }
+          }
         }
-      );
-      if (res.ok) {
-        const json = await res.json();
-        if (Array.isArray(json.tasks)) {
-          return json.tasks as Task[];
-        }
+      } catch {
+        // Fall back to direct Supabase query below
       }
+
+      const { data } = await supabase
+        .from('tasks')
+        .select('id, date, title, assigned_to')
+        .gte('date', startDateIST)
+        .lte('date', endDateIST)
+        .or(`assigned_to.is.null,assigned_to.eq.${userId}`)
+        .order('date', { ascending: true })
+        .limit(50);
+
+      return (data || []) as Task[];
     }
-  } catch {
-    // Fall back to direct Supabase query below
-  }
-
-  const { data } = await supabase
-    .from('tasks')
-    .select('id, date, title, assigned_to')
-    .gte('date', startDateIST)
-    .lte('date', endDateIST)
-    .or(`assigned_to.is.null,assigned_to.eq.${userId}`)
-    .order('date', { ascending: true })
-    .limit(50);
-
-  return (data || []) as Task[];
+  );
 }
 
 export function NotificationBellDropdown({
@@ -202,6 +209,12 @@ export function NotificationBellDropdown({
 
     window.addEventListener('tasks-updated', triggerLiveRefresh);
 
+    if (!enableLiveMonitor) {
+      return () => {
+        window.removeEventListener('tasks-updated', triggerLiveRefresh);
+      };
+    }
+
     const topicName = `assigned-tasks-${currentUserId}-${nextRealtimeInstanceTag()}`;
     const channel = supabase.channel(topicName);
     safeSubscribeChannel(channel, (ch) => {
@@ -226,7 +239,7 @@ export function NotificationBellDropdown({
       window.removeEventListener('tasks-updated', triggerLiveRefresh);
       void supabase.removeChannel(channel);
     };
-  }, [currentUserId]);
+  }, [currentUserId, enableLiveMonitor]);
 
   // Refreshes:
   // 1. When the page loads
@@ -246,202 +259,210 @@ export function NotificationBellDropdown({
       knownTaskIdsRef.current = new Set();
     }
 
-    async function loadNotifications() {
+    async function loadNotifications(forceNetwork: boolean = false) {
+      if (!forceNetwork && refreshKey === 0 && isCacheFresh(cacheKey, 20_000)) {
+        const freshCached = getCachedValue<NotificationItem[]>(cacheKey);
+        if (freshCached) {
+          if (active) {
+            setItems(freshCached);
+            setError(null);
+            setLoading(false);
+          }
+          return;
+        }
+      }
+
       try {
-        const todayIST = getTodayIST();
-        const thirtyDaysAhead = shiftDateIST(30);
-        const seenState = loadSeenTaskIds(uid);
+        const computedItems = await coalesceRequest(
+          `notif-load:${cacheKey}`,
+          async (): Promise<NotificationItem[]> => {
+            const todayIST = getTodayIST();
+            const thirtyDaysAhead = shiftDateIST(30);
+            const seenState = loadSeenTaskIds(uid);
 
-        const processAssignedTasks = (assignedTasks: Task[]): NotificationItem[] => {
-          const assignedNotes = buildAssignedTaskNotifications(
-            assignedTasks,
-            uid,
-            todayIST,
-            seenState.ids,
-            12
-          );
-
-          if (!snapshotReadyRef.current) {
-            assignedNotes.forEach((n) => knownTaskIdsRef.current.add(n.taskId));
-            snapshotReadyRef.current = true;
-          } else {
-            const newlyAssigned = assignedNotes.filter(
-              (n) => !knownTaskIdsRef.current.has(n.taskId)
-            );
-            assignedNotes.forEach((n) => knownTaskIdsRef.current.add(n.taskId));
-
-            if (enableLiveMonitor && newlyAssigned.length > 0) {
-              setLiveToasts((prev) => {
-                const merged = [...prev];
-                newlyAssigned.forEach((item) => {
-                  if (!merged.some((m) => m.taskId === item.taskId)) {
-                    merged.push(item);
-                  }
-                });
-                return merged.slice(-3);
-              });
-
-              const headline = newlyAssigned[0];
-              setLiveAnnouncement(
-                newlyAssigned.length === 1
-                  ? `New task assigned: ${headline.title}. ${headline.subtitle}, ${headline.dateStr}.`
-                  : `${newlyAssigned.length} new tasks assigned, starting with ${headline.title}.`
+            const processAssignedTasks = (assignedTasks: Task[]): NotificationItem[] => {
+              const assignedNotes = buildAssignedTaskNotifications(
+                assignedTasks,
+                uid,
+                todayIST,
+                seenState.ids,
+                12
               );
 
-              if (newlyAssigned.length === 1) {
-                showBrowserTaskNotification(
-                  `New Task: ${headline.title}`,
-                  `${headline.subtitle} (${headline.dateStr})`,
-                  `tt-task-${headline.taskId}`,
-                  () => router.push(headline.href)
-                );
+              if (!snapshotReadyRef.current) {
+                assignedNotes.forEach((n) => knownTaskIdsRef.current.add(n.taskId));
+                snapshotReadyRef.current = true;
               } else {
-                showBrowserTaskNotification(
-                  `${newlyAssigned.length} New Tasks Assigned`,
-                  `${headline.title} — ${headline.subtitle}`,
-                  `tt-tasks-batch-${Date.now()}`,
-                  () => router.push(headline.href)
+                const newlyAssigned = assignedNotes.filter(
+                  (n) => !knownTaskIdsRef.current.has(n.taskId)
                 );
+                assignedNotes.forEach((n) => knownTaskIdsRef.current.add(n.taskId));
+
+                if (enableLiveMonitor && newlyAssigned.length > 0) {
+                  setLiveToasts((prev) => {
+                    const merged = [...prev];
+                    newlyAssigned.forEach((item) => {
+                      if (!merged.some((m) => m.taskId === item.taskId)) {
+                        merged.push(item);
+                      }
+                    });
+                    return merged.slice(-3);
+                  });
+
+                  const headline = newlyAssigned[0];
+                  setLiveAnnouncement(
+                    newlyAssigned.length === 1
+                      ? `New task assigned: ${headline.title}. ${headline.subtitle}, ${headline.dateStr}.`
+                      : `${newlyAssigned.length} new tasks assigned, starting with ${headline.title}.`
+                  );
+
+                  if (newlyAssigned.length === 1) {
+                    showBrowserTaskNotification(
+                      `New Task: ${headline.title}`,
+                      `${headline.subtitle} (${headline.dateStr})`,
+                      `tt-task-${headline.taskId}`,
+                      () => router.push(headline.href)
+                    );
+                  } else {
+                    showBrowserTaskNotification(
+                      `${newlyAssigned.length} New Tasks Assigned`,
+                      `${headline.title} — ${headline.subtitle}`,
+                      `tt-tasks-batch-${Date.now()}`,
+                      () => router.push(headline.href)
+                    );
+                  }
+                }
               }
-            }
-          }
 
-          return assignedNotes.map((note) => ({
-            id: note.id,
-            taskId: note.taskId,
-            title: note.title,
-            subtitle: note.subtitle,
-            dateStr: note.dateStr,
-            href: note.href,
-            hasRedDot: note.isUnseen,
-            type: 'assigned_task',
-          }));
-        };
-
-        if (isAdmin) {
-          // Admin: pending submissions + upcoming/today assigned tasks
-          const [subsRes, assignedTasks] = await Promise.all([
-            supabase
-              .from('submissions')
-              .select('id, user_id, date, status, task_status, profiles:user_id(id, name, email)')
-              .eq('status', 'pending')
-              .order('date', { ascending: false })
-              .limit(20),
-            fetchAssignedTasksForUser(uid, todayIST, thirtyDaysAhead),
-          ]);
-
-          if (subsRes.error) throw subsRes.error;
-          if (!active) return;
-
-          const pendingItems: NotificationItem[] = (subsRes.data || []).map((sub) => {
-            const profileData = Array.isArray(sub.profiles) ? sub.profiles[0] : sub.profiles;
-            const teammateName = profileData?.name || profileData?.email || 'Teammate';
-
-            const tasks = Array.isArray(sub.task_status) ? sub.task_status : [];
-            const totalTasks = tasks.length;
-            const doneTasks = tasks.filter((t: { done?: boolean }) => !!t.done).length;
-            const hasNotDone = tasks.some((t: { done?: boolean }) => !t.done);
-
-            return {
-              id: String(sub.id),
-              title: teammateName,
-              subtitle: totalTasks > 0 ? doneCountText(doneTasks, totalTasks) : 'Pending review',
-              dateStr: formatISTDisplayDate(sub.date),
-              href: `/admin?review=${sub.id}`,
-              hasRedDot: hasNotDone,
-              type: 'admin_pending',
+              return assignedNotes.map((note) => ({
+                id: note.id,
+                taskId: note.taskId,
+                title: note.title,
+                subtitle: note.subtitle,
+                dateStr: note.dateStr,
+                href: note.href,
+                hasRedDot: note.isUnseen,
+                type: 'assigned_task',
+              }));
             };
-          });
 
-          const assignedItems = processAssignedTasks(assignedTasks);
-          const unseenAssigned = assignedItems.filter((item) => item.hasRedDot);
-          const seenAssigned = assignedItems.filter((item) => !item.hasRedDot);
-          const newItems = [...unseenAssigned, ...pendingItems, ...seenAssigned];
+            if (isAdmin) {
+              const [subsRes, assignedTasks] = await Promise.all([
+                supabase
+                  .from('submissions')
+                  .select('id, user_id, date, status, task_status, profiles:user_id(id, name, email)')
+                  .eq('status', 'pending')
+                  .order('date', { ascending: false })
+                  .limit(20),
+                fetchAssignedTasksForUser(uid, todayIST, thirtyDaysAhead),
+              ]);
 
-          setCachedValue(cacheKey, newItems);
-          setItems(newItems);
-          setError(null);
-        } else {
-          // Teammate: assigned tasks (today + upcoming 30d) + recent submissions
-          const sevenDaysAgo = shiftDateIST(-7);
-          const threeDaysAgo = shiftDateIST(-3);
+              if (subsRes.error) throw subsRes.error;
 
-          const [assignedTasks, subsRes] = await Promise.all([
-            fetchAssignedTasksForUser(uid, todayIST, thirtyDaysAhead),
-            supabase
-              .from('submissions')
-              .select('id, user_id, date, status, task_status')
-              .gte('date', sevenDaysAgo)
-              .order('date', { ascending: false }),
-          ]);
+              const pendingItems: NotificationItem[] = (subsRes.data || []).map((sub) => {
+                const profileData = Array.isArray(sub.profiles) ? sub.profiles[0] : sub.profiles;
+                const teammateName = profileData?.name || profileData?.email || 'Teammate';
 
-          if (subsRes.error) throw subsRes.error;
-          if (!active) return;
+                const tasks = Array.isArray(sub.task_status) ? sub.task_status : [];
+                const totalTasks = tasks.length;
+                const doneTasks = tasks.filter((t: { done?: boolean }) => !!t.done).length;
+                const hasNotDone = tasks.some((t: { done?: boolean }) => !t.done);
 
-          const todaysTasks = assignedTasks.filter(
-            (t) =>
-              t.date === todayIST &&
-              (t.assigned_to === null || t.assigned_to === currentUserId)
-          );
-          const subsData = subsRes.data || [];
-
-          const urgentItems: NotificationItem[] = [];
-
-          // 1. "Today's tasks not submitted yet"
-          const todaySub = subsData.find((s) => s.date === todayIST);
-          if (todaysTasks.length > 0 && !todaySub) {
-            urgentItems.push({
-              id: 'unsubmitted-today',
-              title: "Today's tasks not submitted yet",
-              subtitle: `${todaysTasks.length} ${todaysTasks.length === 1 ? 'task' : 'tasks'} scheduled`,
-              dateStr: formatISTDisplayDate(todayIST),
-              href: '/today',
-              hasRedDot: true,
-              type: 'unsubmitted',
-            });
-          }
-
-          // 2. "Your day was rejected, please resubmit"
-          subsData
-            .filter((s) => s.status === 'rejected')
-            .forEach((s) => {
-              urgentItems.push({
-                id: `rejected-${s.id}`,
-                title: 'Your day was rejected, please resubmit',
-                subtitle: `Reason required for ${formatISTDisplayDate(s.date)}`,
-                dateStr: formatISTDisplayDate(s.date),
-                href: s.date === todayIST ? '/today' : '/calendar',
-                hasRedDot: true,
-                type: 'rejected',
+                return {
+                  id: String(sub.id),
+                  title: teammateName,
+                  subtitle: totalTasks > 0 ? doneCountText(doneTasks, totalTasks) : 'Pending review',
+                  dateStr: formatISTDisplayDate(sub.date),
+                  href: `/admin?review=${sub.id}`,
+                  hasRedDot: hasNotDone,
+                  type: 'admin_pending',
+                };
               });
-            });
 
-          const approvedItems: NotificationItem[] = subsData
-            .filter((s) => s.status === 'approved' && s.date >= threeDaysAgo)
-            .map((s) => ({
-              id: `approved-${s.id}`,
-              title: 'Approved',
-              subtitle: `Shift for ${formatISTDisplayDate(s.date)} was approved`,
-              dateStr: formatISTDisplayDate(s.date),
-              href: '/calendar',
-              hasRedDot: false,
-              type: 'approved',
-            }));
+              const assignedItems = processAssignedTasks(assignedTasks);
+              const unseenAssigned = assignedItems.filter((item) => item.hasRedDot);
+              const seenAssigned = assignedItems.filter((item) => !item.hasRedDot);
+              return [...unseenAssigned, ...pendingItems, ...seenAssigned];
+            }
 
-          const assignedItems = processAssignedTasks(assignedTasks);
-          const unseenAssigned = assignedItems.filter((item) => item.hasRedDot);
-          const seenAssigned = assignedItems.filter((item) => !item.hasRedDot);
-          const newItems = [
-            ...unseenAssigned,
-            ...urgentItems,
-            ...seenAssigned,
-            ...approvedItems,
-          ];
+            const sevenDaysAgo = shiftDateIST(-7);
+            const threeDaysAgo = shiftDateIST(-3);
 
-          setCachedValue(cacheKey, newItems);
-          setItems(newItems);
-          setError(null);
-        }
+            const [assignedTasks, subsRes] = await Promise.all([
+              fetchAssignedTasksForUser(uid, todayIST, thirtyDaysAhead),
+              supabase
+                .from('submissions')
+                .select('id, user_id, date, status, task_status')
+                .gte('date', sevenDaysAgo)
+                .order('date', { ascending: false }),
+            ]);
+
+            if (subsRes.error) throw subsRes.error;
+
+            const todaysTasks = assignedTasks.filter(
+              (t) =>
+                t.date === todayIST &&
+                (t.assigned_to === null || t.assigned_to === currentUserId)
+            );
+            const subsData = subsRes.data || [];
+
+            const urgentItems: NotificationItem[] = [];
+
+            const todaySub = subsData.find((s) => s.date === todayIST);
+            if (todaysTasks.length > 0 && !todaySub) {
+              urgentItems.push({
+                id: 'unsubmitted-today',
+                title: "Today's tasks not submitted yet",
+                subtitle: `${todaysTasks.length} ${todaysTasks.length === 1 ? 'task' : 'tasks'} scheduled`,
+                dateStr: formatISTDisplayDate(todayIST),
+                href: '/today',
+                hasRedDot: true,
+                type: 'unsubmitted',
+              });
+            }
+
+            subsData
+              .filter((s) => s.status === 'rejected')
+              .forEach((s) => {
+                urgentItems.push({
+                  id: `rejected-${s.id}`,
+                  title: 'Your day was rejected, please resubmit',
+                  subtitle: `Reason required for ${formatISTDisplayDate(s.date)}`,
+                  dateStr: formatISTDisplayDate(s.date),
+                  href: s.date === todayIST ? '/today' : '/calendar',
+                  hasRedDot: true,
+                  type: 'rejected',
+                });
+              });
+
+            const approvedItems: NotificationItem[] = subsData
+              .filter((s) => s.status === 'approved' && s.date >= threeDaysAgo)
+              .map((s) => ({
+                id: `approved-${s.id}`,
+                title: 'Approved',
+                subtitle: `Shift for ${formatISTDisplayDate(s.date)} was approved`,
+                dateStr: formatISTDisplayDate(s.date),
+                href: '/calendar',
+                hasRedDot: false,
+                type: 'approved',
+              }));
+
+            const assignedItems = processAssignedTasks(assignedTasks);
+            const unseenAssigned = assignedItems.filter((item) => item.hasRedDot);
+            const seenAssigned = assignedItems.filter((item) => !item.hasRedDot);
+            return [
+              ...unseenAssigned,
+              ...urgentItems,
+              ...seenAssigned,
+              ...approvedItems,
+            ];
+          }
+        );
+
+        if (!active) return;
+        setCachedValue(cacheKey, computedItems);
+        setItems(computedItems);
+        setError(null);
       } catch (err: unknown) {
         if (!active) return;
         console.error('Failed to load notifications:', err);
@@ -456,13 +477,15 @@ export function NotificationBellDropdown({
 
     void loadNotifications();
 
-    const interval = setInterval(() => {
-      void loadNotifications();
-    }, 30000);
+    const interval = enableLiveMonitor
+      ? setInterval(() => {
+          void loadNotifications(true);
+        }, 30000)
+      : null;
 
     return () => {
       active = false;
-      clearInterval(interval);
+      if (interval) clearInterval(interval);
     };
   }, [currentUserId, isAdmin, refreshKey, router, enableLiveMonitor]);
 

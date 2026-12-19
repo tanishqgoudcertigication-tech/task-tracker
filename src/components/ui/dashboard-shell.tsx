@@ -8,6 +8,8 @@ import { NotificationBellDropdown } from '@/components/ui/notifications-dropdown
 import { QuickChatHeaderButton, QuickChatDrawer } from '@/components/ui/quick-chat-widget';
 import { ThemeSelector, ThemeToggle } from '@/components/ui/theme-toggle';
 import { SecuredLine } from '@/components/ui/secured-line';
+import { DesktopSettingsSection } from '@/components/desktop/desktop-settings-section';
+import { SecurityMenuButton } from '@/components/security/mfa-settings-modal';
 
 interface DashboardShellProps {
   children: ReactNode;
@@ -186,6 +188,10 @@ export function DashboardShell({
                   <p className="text-[10px] text-[var(--tt-text-muted)] capitalize">{profile?.role || 'User'}</p>
                 </div>
                 <ThemeSelector />
+                <DesktopSettingsSection />
+                <div className="px-1 py-1 border-b border-[var(--tt-border-subtle)] mb-1">
+                  <SecurityMenuButton />
+                </div>
                 <button
                   type="button"
                   onClick={handleLogout}

@@ -23,9 +23,16 @@ import { Toast } from '@/components/ui/toast';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ProgressBar } from '@/components/ui/progress-bar';
 import { PhotoLightbox } from '@/components/ui/photo-lightbox';
+import { AttachmentThumb } from '@/components/ui/attachment-thumb';
 import { supabase, Profile, Task, Submission } from '@/lib/supabase';
 import { fetchSignedPhotoUrls } from '@/lib/photos';
-import { getCachedValue, setCachedValue, invalidateCachePrefixes } from '@/lib/client-cache';
+import {
+  coalesceRequest,
+  getCachedValue,
+  isCacheFresh,
+  setCachedValue,
+  invalidateCachePrefixes,
+} from '@/lib/client-cache';
 import {
   getTodayIST,
   formatISTDisplayDate,
@@ -50,11 +57,12 @@ interface ReviewTarget {
 function AdminContent() {
   const [todayDate] = useState(() => getTodayIST());
   const [reviewPhotoUrls, setReviewPhotoUrls] = useState<Record<string, string>>({});
-  const [reviewTaskPhotosById, setReviewTaskPhotosById] = useState<Record<string, string>>({});
+  const [reviewTaskPhotosById, setReviewTaskPhotosById] = useState<Record<string, string[]>>({});
   const [lightboxPhoto, setLightboxPhoto] = useState<{
     title: string;
     subtitle?: string | null;
     url: string | null;
+    urls?: string[];
   } | null>(null);
 
   // Default to current month in IST
@@ -112,13 +120,17 @@ function AdminContent() {
       const token = (await supabase.auth.getSession()).data.session?.access_token;
       if (!token) return;
 
-      const completionPaths: string[] = [];
+      const completionPathSet = new Set<string>();
       if (reviewTarget.submission.photo_path) {
-        completionPaths.push(reviewTarget.submission.photo_path);
+        completionPathSet.add(reviewTarget.submission.photo_path);
       }
       reviewTarget.submission.task_status?.forEach((item) => {
-        if (item.photo_path) completionPaths.push(item.photo_path);
+        if (item.photo_path) completionPathSet.add(item.photo_path);
+        item.photo_paths?.forEach((path) => {
+          if (path) completionPathSet.add(path);
+        });
       });
+      const completionPaths = Array.from(completionPathSet);
 
       const [signedMap, tasksRes] = await Promise.all([
         completionPaths.length > 0
@@ -134,11 +146,16 @@ function AdminContent() {
       if (ignore) return;
       setReviewPhotoUrls(signedMap);
 
-      const taskPhotoMap: Record<string, string> = {};
+      const taskPhotoMap: Record<string, string[]> = {};
       if (tasksRes?.tasks && Array.isArray(tasksRes.tasks)) {
         for (const tk of tasksRes.tasks as Task[]) {
-          if (tk.photo_url) {
-            taskPhotoMap[String(tk.id)] = tk.photo_url;
+          const urls = tk.photo_urls?.length
+            ? tk.photo_urls
+            : tk.photo_url
+              ? [tk.photo_url]
+              : [];
+          if (urls.length > 0) {
+            taskPhotoMap[String(tk.id)] = urls;
           }
         }
       }
@@ -177,39 +194,44 @@ function AdminContent() {
         setTasks(cached.tasks);
         setSubmissions(cached.submissions);
         setLoading(false);
+        if (isCacheFresh(cacheKey, 15_000)) {
+          return;
+        }
       }
 
       try {
-        const [profilesRes, tasksRes, subsRes] = await Promise.all([
-          supabase
-            .from('profiles')
-            .select('id, name, role, email')
-            .eq('role', 'teammate')
-            .order('name', { ascending: true }),
-          supabase
-            .from('tasks')
-            .select('*')
-            .gte('date', firstDayOfMonth)
-            .lte('date', lastDayOfMonth)
-            .order('date', { ascending: true }),
-          supabase
-            .from('submissions')
-            .select('*')
-            .gte('date', firstDayOfMonth)
-            .lte('date', lastDayOfMonth),
-        ]);
+        const nextData = await coalesceRequest(cacheKey, async () => {
+          const [profilesRes, tasksRes, subsRes] = await Promise.all([
+            supabase
+              .from('profiles')
+              .select('id, name, role, email')
+              .eq('role', 'teammate')
+              .order('name', { ascending: true }),
+            supabase
+              .from('tasks')
+              .select('*')
+              .gte('date', firstDayOfMonth)
+              .lte('date', lastDayOfMonth)
+              .order('date', { ascending: true }),
+            supabase
+              .from('submissions')
+              .select('*')
+              .gte('date', firstDayOfMonth)
+              .lte('date', lastDayOfMonth),
+          ]);
 
-        if (profilesRes.error) throw profilesRes.error;
-        if (tasksRes.error) throw tasksRes.error;
-        if (subsRes.error) throw subsRes.error;
+          if (profilesRes.error) throw profilesRes.error;
+          if (tasksRes.error) throw tasksRes.error;
+          if (subsRes.error) throw subsRes.error;
 
-        const nextData = {
-          teammates: profilesRes.data || [],
-          tasks: tasksRes.data || [],
-          submissions: subsRes.data || [],
-        };
-
-        setCachedValue(cacheKey, nextData);
+          const data = {
+            teammates: profilesRes.data || [],
+            tasks: tasksRes.data || [],
+            submissions: subsRes.data || [],
+          };
+          setCachedValue(cacheKey, data);
+          return data;
+        });
 
         if (!ignore) {
           setTeammates(nextData.teammates);
@@ -1115,10 +1137,19 @@ function AdminContent() {
                 reviewTarget.submission.task_status.length > 0 ? (
                   <ul className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
                     {reviewTarget.submission.task_status.map((item) => {
-                      const assignedUrl = reviewTaskPhotosById[String(item.task_id)] ?? null;
-                      const completionUrl = item.photo_path
-                        ? reviewPhotoUrls[item.photo_path] ?? null
-                        : null;
+                      const assignedUrls = reviewTaskPhotosById[String(item.task_id)] ?? [];
+                      const assignedUrl = assignedUrls[0] ?? null;
+                      const completionPathsForItem = Array.from(
+                        new Set(
+                          [item.photo_path, ...(item.photo_paths ?? [])].filter(
+                            (p): p is string => Boolean(p)
+                          )
+                        )
+                      );
+                      const completionUrls = completionPathsForItem
+                        .map((p) => reviewPhotoUrls[p] ?? null)
+                        .filter((u): u is string => Boolean(u));
+                      const completionUrl = completionUrls[0] ?? null;
 
                       return (
                         <li
@@ -1158,23 +1189,25 @@ function AdminContent() {
                                   type="button"
                                   onClick={() =>
                                     setLightboxPhoto({
-                                      title: `${item.title} — Reference Photo`,
+                                      title: `${item.title} — Reference Photo${assignedUrls.length > 1 ? 's' : ''}`,
                                       subtitle: `${reviewTarget.teammate.name} · ${formatISTDisplayDate(reviewTarget.date)}`,
                                       url: assignedUrl,
+                                      urls: assignedUrls,
                                     })
                                   }
                                   className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] hover:border-[var(--tt-accent)] cursor-pointer"
                                 >
-                                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                                  <img
+                                  <AttachmentThumb
                                     src={assignedUrl}
-                                    alt={`Reference photo for ${item.title}`}
-                                    width={24}
-                                    height={24}
-                                    loading="lazy"
+                                    alt={`Reference file for ${item.title}`}
+                                    size={24}
                                     className="w-6 h-6 rounded object-cover"
                                   />
-                                  <span className="text-[11px] text-[var(--tt-text)]">Assigned photo</span>
+                                  <span className="text-[11px] text-[var(--tt-text)]">
+                                    {assignedUrls.length > 1
+                                      ? `Assigned files (${assignedUrls.length})`
+                                      : 'Assigned file'}
+                                  </span>
                                 </button>
                               )}
                               {completionUrl && (
@@ -1182,23 +1215,25 @@ function AdminContent() {
                                   type="button"
                                   onClick={() =>
                                     setLightboxPhoto({
-                                      title: `${item.title} — Completion Photo`,
+                                      title: `${item.title} — Completion Proof${completionUrls.length > 1 ? 's' : ''}`,
                                       subtitle: `${reviewTarget.teammate.name} · ${formatISTDisplayDate(reviewTarget.date)}`,
                                       url: completionUrl,
+                                      urls: completionUrls,
                                     })
                                   }
                                   className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-[#34C759]/40 bg-[var(--tt-card)] hover:border-[#34C759] cursor-pointer"
                                 >
-                                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                                  <img
+                                  <AttachmentThumb
                                     src={completionUrl}
-                                    alt={`Completion photo for ${item.title}`}
-                                    width={24}
-                                    height={24}
-                                    loading="lazy"
+                                    alt={`Completion proof for ${item.title}`}
+                                    size={24}
                                     className="w-6 h-6 rounded object-cover"
                                   />
-                                  <span className="text-[11px] text-[var(--tt-green)]">Completion photo</span>
+                                  <span className="text-[11px] text-[var(--tt-green)]">
+                                    {completionUrls.length > 1
+                                      ? `Completion proofs (${completionUrls.length})`
+                                      : 'Completion proof'}
+                                  </span>
                                 </button>
                               )}
                             </div>
@@ -1273,6 +1308,7 @@ function AdminContent() {
           title={lightboxPhoto?.title || 'Task Photo'}
           subtitle={lightboxPhoto?.subtitle}
           imageUrl={lightboxPhoto?.url ?? null}
+          imageUrls={lightboxPhoto?.urls}
         />
       </div>
     </DashboardShell>

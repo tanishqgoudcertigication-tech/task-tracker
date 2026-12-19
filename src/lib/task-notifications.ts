@@ -1,5 +1,6 @@
 import type { Task } from './supabase';
 import { formatISTDisplayDate } from './date';
+import { isTauriDesktop, sendNativeDesktopNotification } from './desktop';
 
 export interface AssignedTaskNotification {
   id: string;
@@ -112,6 +113,11 @@ export function showBrowserTaskNotification(
   tag: string,
   onClickNavigate?: () => void
 ): boolean {
+  if (isTauriDesktop()) {
+    void sendNativeDesktopNotification(title, body);
+    return true;
+  }
+
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return false;
   }

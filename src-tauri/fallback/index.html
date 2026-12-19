@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://task-tracker-phi-self.vercel.app http://localhost:3000"
+    />
+    <title>Task Tracker</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1215;
+        --card: #171a1f;
+        --border: #2a3038;
+        --text: #e6eaf0;
+        --muted: #8b95a5;
+        --accent: #ff3b30;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        min-height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .card {
+        max-width: 440px;
+        width: 100%;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 32px;
+        text-align: center;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      }
+      .mark {
+        width: 52px;
+        height: 52px;
+        margin: 0 auto 18px;
+        border-radius: 14px;
+        background: #12151a;
+        border: 1.5px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 700;
+        font-size: 20px;
+        letter-spacing: -0.02em;
+      }
+      .mark span:first-child { color: var(--accent); }
+      h1 {
+        margin: 0 0 10px;
+        font-size: 22px;
+        font-weight: 500;
+      }
+      p {
+        margin: 0 0 24px;
+        font-size: 13px;
+        line-height: 1.55;
+        color: var(--muted);
+      }
+      button {
+        appearance: none;
+        border: 1px solid rgba(255, 59, 48, 0.4);
+        background: rgba(255, 59, 48, 0.14);
+        color: var(--text);
+        padding: 10px 20px;
+        border-radius: 999px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 150ms ease, border-color 150ms ease;
+      }
+      button:hover {
+        background: rgba(255, 59, 48, 0.24);
+        border-color: var(--accent);
+      }
+      .status {
+        margin-top: 14px;
+        font-size: 12px;
+        color: var(--muted);
+        min-height: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="mark" aria-hidden="true"><span>T</span><span>T</span></div>
+      <h1>Unable to reach Task Tracker</h1>
+      <p>
+        Please check your internet connection or verify that the Task Tracker
+        server is online. Your session and data remain safe.
+      </p>
+      <button id="retryBtn" type="button">Reconnect</button>
+      <div id="status" class="status" role="status" aria-live="polite"></div>
+    </main>
+    <script>
+      const PROD_URL = 'https://task-tracker-phi-self.vercel.app';
+      const btn = document.getElementById('retryBtn');
+      const status = document.getElementById('status');
+      btn.addEventListener('click', () => {
+        status.textContent = 'Connecting…';
+        btn.disabled = true;
+        window.location.href = PROD_URL;
+      });
+    </script>
+  </body>
+</html>

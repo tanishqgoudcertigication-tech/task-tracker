@@ -4,7 +4,18 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/context/auth-context';
 import { useChat } from '@/context/chat-context';
-import { formatChatTimeIST, TEAM_CHANNEL_ID } from '@/lib/chat';
+import {
+  formatChatTimeIST,
+  MAX_CHAT_ATTACHMENTS,
+  parseChatSegments,
+  TEAM_CHANNEL_ID,
+  type ChatAttachment,
+} from '@/lib/chat';
+import { getAccessTokenCoalesced } from '@/lib/api-client';
+import { isTauriDesktop, pickNativeAttachmentFiles } from '@/lib/desktop';
+import { normalizeAttachmentMimeType, validatePhotoFile } from '@/lib/photos';
+import { AttachmentThumb } from '@/components/ui/attachment-thumb';
+import { PhotoLightbox } from '@/components/ui/photo-lightbox';
 
 interface ChatThreadPanelProps {
   channelId: string;
@@ -38,15 +49,35 @@ export function ChatThreadPanel({
 
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [lightboxState, setLightboxState] = useState<{
+    title: string;
+    urls: string[];
+  } | null>(null);
 
   const inputId = useId();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const latestMessageRef = useRef<HTMLDivElement>(null);
   const lastCompositionEndRef = useRef<number | null>(null);
 
-  const messages = messagesByChannel[channelId] ?? [];
+  const allMessages = messagesByChannel[channelId] ?? [];
+  const trimmedSearch = searchQuery.trim().toLowerCase();
+  const messages = trimmedSearch
+    ? allMessages.filter(
+        (m) =>
+          m.text.toLowerCase().includes(trimmedSearch) ||
+          m.senderName.toLowerCase().includes(trimmedSearch) ||
+          (m.attachments || []).some((a) =>
+            a.name.toLowerCase().includes(trimmedSearch)
+          )
+      )
+    : allMessages;
   const typingStatus = typingByChannel[channelId];
   const isTeamRoom = channelId === TEAM_CHANNEL_ID;
   const lastMsgId = messages.length > 0 ? messages[messages.length - 1].id : null;
@@ -69,18 +100,103 @@ export function ChatThreadPanel({
     latestEl.scrollIntoView({ behavior: 'auto', block: 'end' });
   }, [channelId, lastMsgId, messages.length]);
 
+  const uploadSelectedFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const remaining = MAX_CHAT_ATTACHMENTS - pendingAttachments.length;
+    if (remaining <= 0) {
+      setSendError(`Maximum of ${MAX_CHAT_ATTACHMENTS} attachments per message.`);
+      return;
+    }
+
+    setUploading(true);
+    setSendError(null);
+    try {
+      const token = await getAccessTokenCoalesced();
+      if (!token) {
+        setSendError('Session expired. Please sign in again.');
+        return;
+      }
+
+      const uploaded: ChatAttachment[] = [];
+      for (const file of files.slice(0, remaining)) {
+        const mimeType = normalizeAttachmentMimeType(file);
+        const validationErr = validatePhotoFile({
+          type: mimeType,
+          size: file.size,
+          name: file.name,
+        });
+        if (validationErr) {
+          setSendError(`${file.name}: ${validationErr}`);
+          continue;
+        }
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('kind', 'assigned');
+        const res = await fetch('/api/photos/upload', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: formData,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.path) {
+          setSendError(data.error || `Failed to upload ${file.name}.`);
+          continue;
+        }
+        uploaded.push({
+          path: data.path as string,
+          name: file.name,
+          mimeType,
+          url: (data.signedUrl as string | undefined) ?? null,
+        });
+      }
+
+      if (uploaded.length > 0) {
+        setPendingAttachments((prev) =>
+          [...prev, ...uploaded].slice(0, MAX_CHAT_ATTACHMENTS)
+        );
+      }
+    } catch (err: unknown) {
+      setSendError(
+        err instanceof Error ? err.message : 'Failed to upload attachment.'
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleAttachClick = async () => {
+    if (uploading || sending) return;
+    if (isTauriDesktop()) {
+      try {
+        const files = await pickNativeAttachmentFiles(true);
+        if (files && files.length > 0) {
+          await uploadSelectedFiles(files);
+        }
+      } catch (err: unknown) {
+        setSendError(
+          err instanceof Error ? err.message : 'Could not open file picker.'
+        );
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed || sending) return;
+    if ((!trimmed && pendingAttachments.length === 0) || sending || uploading) return;
 
+    const currentAttachments = pendingAttachments;
     setSending(true);
     setSendError(null);
     setDraft('');
+    setPendingAttachments([]);
 
-    const result = await sendMessage(channelId, trimmed);
+    const result = await sendMessage(channelId, trimmed, currentAttachments);
     if (!result.ok) {
       setDraft(trimmed);
+      setPendingAttachments(currentAttachments);
       setSendError(result.error || 'Failed to send message.');
     }
     setSending(false);
@@ -151,6 +267,24 @@ export function ChatThreadPanel({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen((prev) => !prev);
+              if (searchOpen) setSearchQuery('');
+            }}
+            aria-label="Search messages"
+            title="Search messages"
+            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              searchOpen
+                ? 'bg-[var(--tt-surface)] text-[var(--tt-accent)]'
+                : 'text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] hover:bg-[var(--tt-surface)]'
+            }`}
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 105.6 5.6a7.5 7.5 0 0011.05 11.05z" />
+            </svg>
+          </button>
           {showExpandLink && (
             <Link
               href="/chat"
@@ -174,6 +308,19 @@ export function ChatThreadPanel({
           )}
         </div>
       </div>
+
+      {searchOpen && (
+        <div className="px-3.5 py-2 border-b border-[var(--tt-border-subtle)] bg-[var(--tt-surface)]/40 shrink-0">
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search messages, @mentions, or files..."
+            aria-label="Filter thread messages"
+            className="w-full rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] px-2.5 py-1.5 text-xs text-[var(--tt-text)] placeholder-[var(--tt-text-muted)]/60 focus:border-[var(--tt-accent)] focus:outline-none"
+          />
+        </div>
+      )}
 
       {/* Scrollable Message Thread */}
       <div
@@ -222,14 +369,87 @@ export function ChatThreadPanel({
                   </span>
                 )}
                 <div
-                  className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed break-words shadow-xs ${
+                  className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed break-words shadow-xs space-y-2 ${
                     isMine
                       ? 'bg-[var(--tt-accent)] text-white rounded-br-sm'
                       : 'bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] text-[var(--tt-text)] rounded-bl-sm'
                   }`}
                 >
-                  <p className="whitespace-pre-wrap">{msg.text}</p>
+                  {msg.text && (
+                    <p className="whitespace-pre-wrap">
+                      {parseChatSegments(msg.text).map((seg, segIdx) => {
+                        if (seg.type === 'mention') {
+                          return (
+                            <span
+                              key={segIdx}
+                              className={`font-semibold rounded px-1 ${
+                                isMine
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-[var(--tt-accent)]/15 text-[var(--tt-accent)]'
+                              }`}
+                            >
+                              {seg.value}
+                            </span>
+                          );
+                        }
+                        if (seg.type === 'task') {
+                          return (
+                            <Link
+                              key={segIdx}
+                              href="/today"
+                              className={`underline underline-offset-2 font-medium ${
+                                isMine ? 'text-white' : 'text-[var(--tt-accent)]'
+                              }`}
+                            >
+                              {seg.value}
+                            </Link>
+                          );
+                        }
+                        return <React.Fragment key={segIdx}>{seg.value}</React.Fragment>;
+                      })}
+                    </p>
+                  )}
+
+                  {Array.isArray(msg.attachments) && msg.attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {msg.attachments.map((att) => (
+                        <button
+                          key={att.path}
+                          type="button"
+                          onClick={() => {
+                            if (att.url) {
+                              setLightboxState({
+                                title: att.name,
+                                urls: [att.url],
+                              });
+                            }
+                          }}
+                          title={att.name}
+                          className="rounded-lg overflow-hidden border border-black/15 bg-[var(--tt-card)] flex items-center gap-1.5 pr-2 cursor-pointer hover:opacity-90 transition-opacity max-w-[190px]"
+                        >
+                          {att.url ? (
+                            <AttachmentThumb
+                              src={att.url}
+                              alt={att.name}
+                              mimeType={att.mimeType}
+                              name={att.name}
+                              size={36}
+                              className="w-9 h-9 object-cover shrink-0 bg-[var(--tt-surface)]"
+                            />
+                          ) : (
+                            <span className="w-9 h-9 shrink-0 bg-[var(--tt-surface)] flex items-center justify-center text-[10px] text-[var(--tt-text-muted)]">
+                              FILE
+                            </span>
+                          )}
+                          <span className="text-[10px] text-[var(--tt-text)] truncate">
+                            {att.name}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
+
                 <span className="text-[10px] text-[var(--tt-text-muted)] mt-0.5 px-1 font-mono">
                   {formatChatTimeIST(msg.createdAt)}
                 </span>
@@ -252,7 +472,55 @@ export function ChatThreadPanel({
             {sendError}
           </p>
         )}
+        {pendingAttachments.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mb-2">
+            {pendingAttachments.map((att) => (
+              <span
+                key={att.path}
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[var(--tt-surface)] border border-[var(--tt-border)] text-[11px] text-[var(--tt-text)] max-w-[180px]"
+              >
+                <span className="truncate">{att.name}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${att.name}`}
+                  onClick={() =>
+                    setPendingAttachments((prev) =>
+                      prev.filter((item) => item.path !== att.path)
+                    )
+                  }
+                  className="text-[var(--tt-text-muted)] hover:text-[var(--tt-accent)] cursor-pointer shrink-0"
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,.pdf"
+          className="sr-only"
+          onChange={(e) => {
+            const list = e.target.files ? Array.from(e.target.files) : [];
+            void uploadSelectedFiles(list);
+            e.target.value = '';
+          }}
+        />
         <div className="flex items-end gap-2">
+          <button
+            type="button"
+            disabled={uploading || sending}
+            onClick={() => void handleAttachClick()}
+            aria-label="Attach image or PDF"
+            title="Attach image or PDF"
+            className="h-10 w-10 rounded-xl border border-[var(--tt-border)] bg-[var(--tt-surface)] hover:border-[var(--tt-accent)] text-[var(--tt-text-muted)] hover:text-[var(--tt-text)] flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
+            </svg>
+          </button>
           <label htmlFor={inputId} className="sr-only">
             Message {title}
           </label>
@@ -278,11 +546,11 @@ export function ChatThreadPanel({
           />
           <button
             type="submit"
-            disabled={sending}
+            disabled={sending || uploading}
             aria-label="Send message"
             className="h-10 px-3.5 rounded-xl bg-[var(--tt-accent)] hover:bg-[var(--tt-accent-hover)] disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
           >
-            <span>Send</span>
+            <span>{uploading ? '...' : 'Send'}</span>
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path
                 strokeLinecap="round"
@@ -294,6 +562,14 @@ export function ChatThreadPanel({
           </button>
         </div>
       </form>
+
+      <PhotoLightbox
+        open={Boolean(lightboxState)}
+        onClose={() => setLightboxState(null)}
+        title={lightboxState?.title || 'Chat attachment'}
+        imageUrl={lightboxState?.urls[0] ?? null}
+        imageUrls={lightboxState?.urls ?? null}
+      />
     </div>
   );
 }

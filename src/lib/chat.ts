@@ -1,3 +1,10 @@
+export interface ChatAttachment {
+  path: string;
+  name: string;
+  mimeType: string;
+  url?: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   channelId: string;
@@ -6,6 +13,7 @@ export interface ChatMessage {
   senderRole?: 'admin' | 'teammate' | null;
   recipientId: string | null;
   text: string;
+  attachments?: ChatAttachment[];
   createdAt: string;
   createdAtMs: number;
 }
@@ -18,6 +26,99 @@ export interface ChatChannelPreview {
 
 export const TEAM_CHANNEL_ID = 'team';
 export const MAX_CHAT_MESSAGE_LENGTH = 2000;
+export const MAX_CHAT_ATTACHMENTS = 4;
+
+/**
+ * Validates that a chat attachment path points strictly to an uploaded proofs file owned by userId.
+ */
+export function isValidChatAttachmentPath(
+  path: string,
+  ownerUserId?: string
+): boolean {
+  if (typeof path !== 'string' || !path || path.includes('..') || path.includes('\\')) {
+    return false;
+  }
+  if (!/^(assigned|completed)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(path)) {
+    return false;
+  }
+  if (ownerUserId) {
+    return (
+      path.startsWith(`assigned/${ownerUserId}/`) ||
+      path.startsWith(`completed/${ownerUserId}/`)
+    );
+  }
+  return true;
+}
+
+/**
+ * Returns true if chat text contains an @mention matching the user's name or email prefix.
+ */
+export function messageMentionsUser(
+  text: string,
+  userName?: string | null,
+  userEmail?: string | null
+): boolean {
+  if (!text || !text.includes('@')) return false;
+  const lower = text.toLowerCase();
+  const candidates = new Set<string>();
+  if (userName) {
+    const clean = userName.trim().toLowerCase();
+    if (clean) {
+      candidates.add(clean.split(/\s+/)[0]);
+      candidates.add(clean.replace(/\s+/g, ''));
+    }
+  }
+  if (userEmail) {
+    const prefix = userEmail.split('@')[0]?.trim().toLowerCase();
+    if (prefix) candidates.add(prefix);
+  }
+  for (const token of candidates) {
+    if (token.length >= 2) {
+      const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`(^|\\s)@${escaped}\\b`, 'i').test(lower)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export type ChatTextSegment =
+  | { type: 'text'; value: string }
+  | { type: 'mention'; value: string }
+  | { type: 'task'; value: string; taskRef: string };
+
+/**
+ * Tokenizes plain chat text into safe React segments for @mentions and #task references.
+ */
+export function parseChatSegments(text: string): ChatTextSegment[] {
+  if (!text) return [];
+  const regex = /(^|\s)(@[a-zA-Z0-9._-]{2,32}|#[a-zA-Z0-9_-]{2,40})/g;
+  const segments: ChatTextSegment[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(text)) !== null) {
+    const prefix = match[1];
+    const token = match[2];
+    const tokenStart = match.index + prefix.length;
+    if (tokenStart > lastIndex) {
+      segments.push({ type: 'text', value: text.slice(lastIndex, tokenStart) });
+    }
+    if (token.startsWith('@')) {
+      segments.push({ type: 'mention', value: token });
+    } else {
+      segments.push({ type: 'task', value: token, taskRef: token.slice(1) });
+    }
+    lastIndex = tokenStart + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    segments.push({ type: 'text', value: text.slice(lastIndex) });
+  }
+
+  return segments;
+}
 
 /**
  * Builds the symmetric direct-message channel identifier for any two user IDs.

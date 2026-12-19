@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -13,9 +14,11 @@ import {
   supabase,
   fetchProfileByUserId,
   getCurrentProfile,
+  isTransientNetworkError,
   Profile,
 } from '@/lib/supabase';
 import { clearClientCache } from '@/lib/client-cache';
+import { clearOfflineTodaySnapshots } from '@/lib/offline-cache';
 import { useRouter } from 'next/navigation';
 
 interface AuthContextType {
@@ -55,20 +58,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const { profile: initialProfile, error: profileErr } =
           await fetchProfileByUserId(sessionUser.id);
         let currentProfile = initialProfile;
-        // Retry once on transient network failures during hard page reloads
-        if (!currentProfile && profileErr && isMountedCheck() && requestSeqRef.current === seq) {
+        // Retry once only on transient network failures during hard page reloads
+        if (
+          !currentProfile &&
+          isTransientNetworkError(profileErr) &&
+          isMountedCheck() &&
+          requestSeqRef.current === seq
+        ) {
           await new Promise((resolve) => setTimeout(resolve, 350));
           if (!isMountedCheck() || requestSeqRef.current !== seq) return;
           const retry = await fetchProfileByUserId(sessionUser.id);
           currentProfile = retry.profile;
         }
         if (!isMountedCheck() || requestSeqRef.current !== seq) return;
-        setUser(sessionUser);
+        setUser((prev) => (prev?.id === sessionUser.id ? prev : sessionUser));
         setProfile(currentProfile);
       } catch (err) {
         console.error('Error fetching auth/profile:', err);
         if (!isMountedCheck() || requestSeqRef.current !== seq) return;
-        setUser(sessionUser);
+        setUser((prev) => (prev?.id === sessionUser.id ? prev : sessionUser));
         setProfile(null);
       } finally {
         if (isMountedCheck() && requestSeqRef.current === seq) {
@@ -106,6 +114,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else if (event === 'SIGNED_OUT') {
         activeUserIdRef.current = null;
         clearClientCache();
+        clearOfflineTodaySnapshots();
         setIsPasswordRecovery(false);
       }
 
@@ -114,6 +123,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!session?.user) {
         activeUserIdRef.current = null;
         clearClientCache();
+        clearOfflineTodaySnapshots();
         setUser(null);
         setProfile(null);
         setLoading(false);
@@ -122,6 +132,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (activeUserIdRef.current && activeUserIdRef.current !== session.user.id) {
         clearClientCache();
+        clearOfflineTodaySnapshots();
       }
       activeUserIdRef.current = session.user.id;
 
@@ -141,6 +152,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     requestSeqRef.current += 1;
     activeUserIdRef.current = null;
     clearClientCache();
+    clearOfflineTodaySnapshots();
     try {
       // Sign out locally first so stale/offline tokens never block relogin
       await supabase.auth.signOut({ scope: 'local' });
@@ -179,18 +191,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIsPasswordRecovery(false);
   }, []);
 
+  const contextValue = useMemo<AuthContextType>(
+    () => ({
+      user,
+      profile,
+      loading,
+      isPasswordRecovery,
+      signOut,
+      refreshProfile,
+      clearPasswordRecovery,
+    }),
+    [user, profile, loading, isPasswordRecovery, signOut, refreshProfile, clearPasswordRecovery]
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        profile,
-        loading,
-        isPasswordRecovery,
-        signOut,
-        refreshProfile,
-        clearPasswordRecovery,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

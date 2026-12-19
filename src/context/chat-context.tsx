@@ -18,16 +18,24 @@ import {
   getDmChannelId,
   loadChatLastSeenMap,
   mergeChatMessages,
+  messageMentionsUser,
   sanitizeChatText,
   saveChatLastSeen,
+  type ChatAttachment,
   type ChatMessage,
 } from '@/lib/chat';
-import { getCachedValue, setCachedValue } from '@/lib/client-cache';
+import { getCachedValue } from '@/lib/client-cache';
+import { fetchTeamUsersCached, getAccessTokenCoalesced } from '@/lib/api-client';
 import {
   createFreshRealtimeChannel,
   safeSubscribeChannel,
   sendEphemeralBroadcast,
 } from '@/lib/realtime-helper';
+import {
+  isTauriDesktop,
+  sendNativeDesktopNotification,
+  setDesktopTrayBadge,
+} from '@/lib/desktop';
 
 interface TypingStatus {
   senderId: string;
@@ -53,7 +61,8 @@ interface ChatContextValue {
   loadChannelHistory: (channelId: string) => Promise<void>;
   sendMessage: (
     channelId: string,
-    text: string
+    text: string,
+    attachments?: ChatAttachment[]
   ) => Promise<{ ok: boolean; error?: string }>;
   sendTyping: (channelId: string) => void;
   markChannelRead: (channelId: string, timestampMs?: number) => void;
@@ -143,8 +152,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return { ...prev, [msg.channelId]: msg };
       });
 
+      const windowHidden =
+        typeof document !== 'undefined' && document.hidden;
       const isCurrentlyViewing =
-        chatVisibleRef.current && activeChannelRef.current === msg.channelId;
+        !windowHidden &&
+        chatVisibleRef.current &&
+        activeChannelRef.current === msg.channelId;
 
       if (msg.senderId === currentUserId || isCurrentlyViewing) {
         saveChatLastSeen(currentUserId, msg.channelId, msg.createdAtMs);
@@ -159,6 +172,22 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           ...prev,
           [msg.channelId]: (prev[msg.channelId] ?? 0) + 1,
         }));
+        if (isTauriDesktop() && msg.senderId !== currentUserId) {
+          const isMention = messageMentionsUser(
+            msg.text,
+            myNameRef.current,
+            user?.email
+          );
+          const channelLabel =
+            msg.channelId === TEAM_CHANNEL_ID ? 'Team Chat' : 'Direct Message';
+          const title = isMention
+            ? `Mentioned by ${msg.senderName || 'Teammate'}`
+            : `${msg.senderName || 'Teammate'} · ${channelLabel}`;
+          const bodyText =
+            msg.text.slice(0, 140) ||
+            (msg.attachments?.length ? 'Sent an attachment' : '');
+          void sendNativeDesktopNotification(title, bodyText, '/chat');
+        }
       }
 
       // Clear typing badge for sender as soon as their message lands
@@ -172,7 +201,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return next;
       });
     },
-    [currentUserId]
+    [currentUserId, user?.email]
   );
 
   // Load team roster & latest chat overview previews
@@ -182,11 +211,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
     async function bootstrapChatData() {
       try {
-        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        const token = await getAccessTokenCoalesced();
         if (!token || !active) return;
 
-        const [usersRes, overviewRes] = await Promise.all([
-          fetch('/api/users', { headers: { Authorization: `Bearer ${token}` } }),
+        const [usersList, overviewRes] = await Promise.all([
+          fetchTeamUsersCached(token),
           fetch('/api/chat?overview=1', {
             headers: { Authorization: `Bearer ${token}` },
           }),
@@ -194,12 +223,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
         if (!active) return;
 
-        if (usersRes.ok) {
-          const usersJson = await usersRes.json();
-          if (Array.isArray(usersJson.users)) {
-            setCachedValue('shared:users', usersJson.users, 60_000);
-            setMembers(usersJson.users);
-          }
+        if (usersList.length > 0) {
+          setMembers(usersList);
         }
 
         if (overviewRes.ok) {
@@ -495,14 +520,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const sendMessage = useCallback(
     async (
       channelId: string,
-      rawText: string
+      rawText: string,
+      attachments: ChatAttachment[] = []
     ): Promise<{ ok: boolean; error?: string }> => {
       if (!currentUserId) {
         return { ok: false, error: 'You must be signed in to send messages.' };
       }
 
       const text = sanitizeChatText(rawText);
-      if (!text) {
+      if (!text && attachments.length === 0) {
         return { ok: false, error: 'Message cannot be empty.' };
       }
 
@@ -523,6 +549,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         senderRole: profile?.role ?? null,
         recipientId,
         text,
+        ...(attachments.length > 0 ? { attachments } : {}),
         createdAt: new Date(nowMs).toISOString(),
         createdAtMs: nowMs,
       };
@@ -564,7 +591,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ id, channelId, text }),
+          body: JSON.stringify({
+            id,
+            channelId,
+            text,
+            ...(attachments.length > 0 ? { attachments } : {}),
+          }),
         });
 
         const data = await res.json().catch(() => ({}));
@@ -589,6 +621,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     () => Object.values(unreadByChannel).reduce((sum, n) => sum + n, 0),
     [unreadByChannel]
   );
+
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    const summary =
+      totalUnreadCount > 0 ? `${totalUnreadCount} unread chat` : '';
+    void setDesktopTrayBadge(totalUnreadCount, summary);
+  }, [totalUnreadCount]);
 
   const value: ChatContextValue = {
     members,

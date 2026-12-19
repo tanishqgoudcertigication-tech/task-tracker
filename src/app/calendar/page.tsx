@@ -9,10 +9,17 @@ import { Modal } from '@/components/ui/modal';
 import { Toast } from '@/components/ui/toast';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PhotoLightbox } from '@/components/ui/photo-lightbox';
+import { AttachmentThumb } from '@/components/ui/attachment-thumb';
 import { useAuth } from '@/context/auth-context';
 import { supabase, Task, Submission } from '@/lib/supabase';
 import { fetchSignedPhotoUrls } from '@/lib/photos';
-import { getCachedValue, setCachedValue } from '@/lib/client-cache';
+import {
+  coalesceRequest,
+  getCachedValue,
+  isCacheFresh,
+  setCachedValue,
+} from '@/lib/client-cache';
+import { getAccessTokenCoalesced } from '@/lib/api-client';
 import {
   getTodayIST,
   formatISTDisplayDate,
@@ -58,6 +65,7 @@ function CalendarContent() {
     title: string;
     subtitle?: string | null;
     url: string | null;
+    urls?: string[] | null;
   } | null>(null);
 
   // Fetch all tasks (enriched with assigned photos) and user's submissions in parallel with instant cache hydration
@@ -69,44 +77,59 @@ function CalendarContent() {
     const cacheKey = `${currentUserId}:calendar:all`;
 
     async function fetchData() {
+      if (isCacheFresh(cacheKey, 20_000)) {
+        const fresh = getCachedValue<{ tasks: Task[]; submissions: Submission[] }>(cacheKey);
+        if (fresh) {
+          if (!ignore) {
+            setTasks(fresh.tasks);
+            setSubmissions(fresh.submissions);
+            setLoading(false);
+          }
+          return;
+        }
+      }
+
       try {
-        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        const nextData = await coalesceRequest(cacheKey, async () => {
+          const token = await getAccessTokenCoalesced();
 
-        const tasksPromise: Promise<Task[]> = token
-          ? fetch('/api/tasks', {
-              headers: { Authorization: `Bearer ${token}` },
-            }).then(async (res) => {
-              const body = await res.json().catch(() => ({}));
-              if (!res.ok) throw new Error(body.error || 'Failed to load calendar tasks.');
-              return ((body.tasks || []) as Task[]).filter(
-                (t) => !t.assigned_to || t.assigned_to === currentUserId
-              );
-            })
-          : Promise.resolve(
-              supabase
-                .from('tasks')
-                .select('*')
-                .or(`assigned_to.is.null,assigned_to.eq.${currentUserId}`)
-                .order('date', { ascending: true })
-            ).then(({ data, error: tasksError }) => {
-              if (tasksError) throw tasksError;
-              return data || [];
-            });
+          const tasksPromise: Promise<Task[]> = token
+            ? fetch('/api/tasks', {
+                headers: { Authorization: `Bearer ${token}` },
+              }).then(async (res) => {
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(body.error || 'Failed to load calendar tasks.');
+                return ((body.tasks || []) as Task[]).filter(
+                  (t) => !t.assigned_to || t.assigned_to === currentUserId
+                );
+              })
+            : Promise.resolve(
+                supabase
+                  .from('tasks')
+                  .select('*')
+                  .or(`assigned_to.is.null,assigned_to.eq.${currentUserId}`)
+                  .order('date', { ascending: true })
+              ).then(({ data, error: tasksError }) => {
+                if (tasksError) throw tasksError;
+                return data || [];
+              });
 
-        const subsPromise = supabase
-          .from('submissions')
-          .select('*')
-          .eq('user_id', currentUserId)
-          .order('date', { ascending: true });
+          const subsPromise = supabase
+            .from('submissions')
+            .select('*')
+            .eq('user_id', currentUserId)
+            .order('date', { ascending: true });
 
-        const [fetchedTasks, subsRes] = await Promise.all([tasksPromise, subsPromise]);
-        if (subsRes.error) throw subsRes.error;
+          const [fetchedTasks, subsRes] = await Promise.all([tasksPromise, subsPromise]);
+          if (subsRes.error) throw subsRes.error;
 
-        const nextData = {
-          tasks: fetchedTasks,
-          submissions: subsRes.data || [],
-        };
-        setCachedValue(cacheKey, nextData);
+          const data = {
+            tasks: fetchedTasks,
+            submissions: subsRes.data || [],
+          };
+          setCachedValue(cacheKey, data);
+          return data;
+        });
 
         if (!ignore) {
           setTasks(nextData.tasks);
@@ -317,6 +340,9 @@ function CalendarContent() {
       if (selectedSub.photo_path) paths.push(selectedSub.photo_path);
       selectedSub.task_status?.forEach((item) => {
         if (item.photo_path) paths.push(item.photo_path);
+        item.photo_paths?.forEach((p) => {
+          if (p) paths.push(p);
+        });
       });
 
       const missing = paths.filter((p) => !signedUrls[p]);
@@ -553,8 +579,23 @@ function CalendarContent() {
                       const taskMeta = selectedTasks.find(
                         (tk) => String(tk.id) === String(item.task_id)
                       );
-                      const assignedUrl = taskMeta?.photo_url ?? null;
-                      const completionUrl = item.photo_path ? signedUrls[item.photo_path] ?? null : null;
+                      const assignedUrls = taskMeta?.photo_urls?.length
+                        ? taskMeta.photo_urls
+                        : taskMeta?.photo_url
+                          ? [taskMeta.photo_url]
+                          : [];
+                      const assignedUrl = assignedUrls[0] ?? null;
+                      const completionPaths = Array.from(
+                        new Set(
+                          [item.photo_path, ...(item.photo_paths ?? [])].filter(
+                            (p): p is string => Boolean(p)
+                          )
+                        )
+                      );
+                      const completionUrls = completionPaths
+                        .map((p) => signedUrls[p] ?? null)
+                        .filter((u): u is string => Boolean(u));
+                      const completionUrl = completionUrls[0] ?? null;
 
                       return (
                         <li
@@ -592,23 +633,23 @@ function CalendarContent() {
                                   type="button"
                                   onClick={() =>
                                     setLightboxPhoto({
-                                      title: `${item.title} — Reference Photo`,
+                                      title: `${item.title} — Reference File${assignedUrls.length > 1 ? 's' : ''}`,
                                       subtitle: selectedDate ? formatISTDisplayDate(selectedDate) : null,
                                       url: assignedUrl,
+                                      urls: assignedUrls,
                                     })
                                   }
                                   className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] hover:border-[var(--tt-accent)] cursor-pointer"
                                 >
-                                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                                  <img
+                                  <AttachmentThumb
                                     src={assignedUrl}
-                                    alt={`Assigned photo for ${item.title}`}
-                                    width={24}
-                                    height={24}
-                                    loading="lazy"
+                                    alt={`Assigned file for ${item.title}`}
+                                    size={24}
                                     className="w-6 h-6 rounded object-cover"
                                   />
-                                  <span className="text-[11px] text-[var(--tt-text)]">Assigned</span>
+                                  <span className="text-[11px] text-[var(--tt-text)]">
+                                    {assignedUrls.length > 1 ? `Assigned (${assignedUrls.length})` : 'Assigned'}
+                                  </span>
                                 </button>
                               )}
                               {completionUrl && (
@@ -616,23 +657,23 @@ function CalendarContent() {
                                   type="button"
                                   onClick={() =>
                                     setLightboxPhoto({
-                                      title: `${item.title} — Completion Photo`,
+                                      title: `${item.title} — Completion Proof${completionUrls.length > 1 ? 's' : ''}`,
                                       subtitle: selectedDate ? formatISTDisplayDate(selectedDate) : null,
                                       url: completionUrl,
+                                      urls: completionUrls,
                                     })
                                   }
                                   className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-[#34C759]/40 bg-[var(--tt-card)] hover:border-[#34C759] cursor-pointer"
                                 >
-                                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                                  <img
+                                  <AttachmentThumb
                                     src={completionUrl}
-                                    alt={`Completion photo for ${item.title}`}
-                                    width={24}
-                                    height={24}
-                                    loading="lazy"
+                                    alt={`Completion proof for ${item.title}`}
+                                    size={24}
                                     className="w-6 h-6 rounded object-cover"
                                   />
-                                  <span className="text-[11px] text-[var(--tt-green)]">Completed</span>
+                                  <span className="text-[11px] text-[var(--tt-green)]">
+                                    {completionUrls.length > 1 ? `Completed (${completionUrls.length})` : 'Completed'}
+                                  </span>
                                 </button>
                               )}
                             </div>
@@ -678,20 +719,18 @@ function CalendarContent() {
                             type="button"
                             onClick={() =>
                               setLightboxPhoto({
-                                title: `${task.title} — Reference Photo`,
+                                title: `${task.title} — Reference File${task.photo_urls && task.photo_urls.length > 1 ? 's' : ''}`,
                                 subtitle: selectedDate ? formatISTDisplayDate(selectedDate) : null,
                                 url: task.photo_url ?? null,
+                                urls: task.photo_urls ?? (task.photo_url ? [task.photo_url] : null),
                               })
                             }
-                            className="shrink-0 rounded border border-[var(--tt-border)] hover:border-[var(--tt-accent)] cursor-pointer"
+                            className="relative shrink-0 rounded border border-[var(--tt-border)] hover:border-[var(--tt-accent)] cursor-pointer overflow-hidden"
                           >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
+                            <AttachmentThumb
                               src={task.photo_url}
-                              alt={`Assigned photo for ${task.title}`}
-                              width={24}
-                              height={24}
-                              loading="lazy"
+                              alt={`Assigned file for ${task.title}`}
+                              size={24}
                               className="w-6 h-6 rounded object-cover"
                             />
                           </button>
@@ -721,9 +760,10 @@ function CalendarContent() {
         <PhotoLightbox
           open={Boolean(lightboxPhoto)}
           onClose={() => setLightboxPhoto(null)}
-          title={lightboxPhoto?.title || 'Task Photo'}
+          title={lightboxPhoto?.title || 'Task Attachment'}
           subtitle={lightboxPhoto?.subtitle}
           imageUrl={lightboxPhoto?.url ?? null}
+          imageUrls={lightboxPhoto?.urls}
         />
       </div>
     </DashboardShell>

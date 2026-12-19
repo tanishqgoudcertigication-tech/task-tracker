@@ -101,24 +101,31 @@ describe('open task assignment & task/completion photo APIs', () => {
       validatePhotoFile,
       extensionForMimeType,
       isSafeProofPath,
+      isPdfUrlOrPath,
       MAX_PHOTO_BYTES,
     } = await import('@/lib/photos');
 
     expect(validatePhotoFile({ type: 'image/png', size: 1024 })).toBeNull();
     expect(validatePhotoFile({ type: 'image/webp', size: 2048 })).toBeNull();
-    expect(validatePhotoFile({ type: 'image/svg+xml', size: 512 })).toMatch(/JPG, PNG, WebP, or GIF/i);
-    expect(validatePhotoFile({ type: 'application/pdf', size: 512 })).toMatch(/JPG, PNG, WebP, or GIF/i);
+    expect(validatePhotoFile({ type: 'application/pdf', size: 512 })).toBeNull();
+    expect(validatePhotoFile({ type: '', size: 512, name: 'sop.pdf' })).toBeNull();
+    expect(validatePhotoFile({ type: 'image/svg+xml', size: 512 })).toMatch(/JPG, PNG, WebP, GIF, or PDF/i);
     expect(validatePhotoFile({ type: 'image/jpeg', size: 0 })).toMatch(/empty/i);
     expect(validatePhotoFile({ type: 'image/png', size: MAX_PHOTO_BYTES + 1 })).toMatch(/5 MB/i);
 
     expect(extensionForMimeType('image/jpeg')).toBe('jpg');
     expect(extensionForMimeType('image/png')).toBe('png');
+    expect(extensionForMimeType('application/pdf')).toBe('pdf');
 
     expect(isSafeProofPath('assigned/user-1/photo.jpg')).toBe(true);
     expect(isSafeProofPath('completed/user-1/task-2.png')).toBe(true);
+    expect(isSafeProofPath('assigned/user-1/manual.pdf')).toBe(true);
     expect(isSafeProofPath('../secret.png')).toBe(false);
     expect(isSafeProofPath('/assigned/user-1/photo.jpg')).toBe(false);
     expect(isSafeProofPath('other-folder/photo.jpg')).toBe(false);
+
+    expect(isPdfUrlOrPath('https://signed.example/proofs/assigned/u1/doc.pdf?token=abc')).toBe(true);
+    expect(isPdfUrlOrPath('https://signed.example/proofs/assigned/u1/pic.png?token=abc')).toBe(false);
   });
 
   it('verifyAuthenticatedUser allows teammates and returns profile', async () => {
@@ -230,6 +237,37 @@ describe('open task assignment & task/completion photo APIs', () => {
     expect(goodBody.path).toMatch(/^completed\/tm-1\/task-42-.*\.png$/);
     expect(goodBody.signedUrl).toBe('https://signed.example/photo.png');
     expect(storageUploadMock).toHaveBeenCalledTimes(1);
+
+    // Reject disguised HTML pretending to be application/pdf
+    const fakePdfForm = new FormData();
+    fakePdfForm.append('file', new File(['<html><script>alert(1)</script></html>'], 'fake.pdf', { type: 'application/pdf' }));
+    fakePdfForm.append('kind', 'assigned');
+    const fakePdfRes = await POST(
+      new Request('http://localhost:3000/api/photos/upload', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid-tm-jwt' },
+        body: fakePdfForm,
+      })
+    );
+    expect(fakePdfRes.status).toBe(400);
+
+    // Accept authentic PDF bytes (%PDF- header), including OS folder drop with empty MIME
+    const validPdfBytes = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj');
+    const goodPdfForm = new FormData();
+    goodPdfForm.append('file', new File([validPdfBytes], 'sop.pdf', { type: '' }));
+    goodPdfForm.append('kind', 'assigned');
+    const goodPdfRes = await POST(
+      new Request('http://localhost:3000/api/photos/upload', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid-tm-jwt' },
+        body: goodPdfForm,
+      })
+    );
+    const goodPdfBody = await goodPdfRes.json();
+
+    expect(goodPdfRes.status).toBe(201);
+    expect(goodPdfBody.path).toMatch(/^assigned\/tm-1\/.*\.pdf$/);
+    expect(goodPdfBody.signedUrl).toBe('https://signed.example/photo.png');
   });
 
   it('POST /api/tasks lets a teammate assign a task with photo to anyone & enforces creator/admin on DELETE', async () => {
@@ -419,5 +457,147 @@ describe('open task assignment & task/completion photo APIs', () => {
     expect(confirmedBody.count).toBe(2);
     expect(confirmedBody.tasks[0].assigned_by).toBe('tm-1');
     expect(confirmedBody.tasks[1].assigned_to).toBeNull();
+  });
+
+  it('POST /api/tasks stores multiple safe photoPaths and returns signed photo_urls', async () => {
+    getUserMock.mockResolvedValue({
+      data: { user: { id: 'tm-1', email: 'tm1@example.com' } },
+      error: null,
+    });
+    profileSingleMock.mockResolvedValue({
+      data: { id: 'tm-1', name: 'Teammate One', role: 'teammate', email: 'tm1@example.com' },
+      error: null,
+    });
+    taskSelectSingleMock.mockResolvedValue({
+      data: { id: 'admin-1' },
+      error: null,
+    });
+    tasksInsertSelectMock.mockResolvedValue({
+      data: [
+        {
+          id: 'task-multi-1',
+          date: '2026-12-07',
+          title: 'Multi-photo inspection',
+          assigned_to: 'admin-1',
+        },
+      ],
+      error: null,
+    });
+    storageCreateSignedUrlsMock.mockResolvedValueOnce({
+      data: [
+        { path: 'assigned/tm-1/front.png', signedUrl: 'https://signed.example/front.png', error: null },
+        { path: 'assigned/tm-1/back.jpg', signedUrl: 'https://signed.example/back.jpg', error: null },
+      ],
+      error: null,
+    });
+
+    const { POST } = await import('@/app/api/tasks/route');
+
+    // Reject if any path in photoPaths fails safe proof path check
+    const unsafeRes = await POST(
+      new Request('http://localhost:3000/api/tasks', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-tm-jwt',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Multi-photo inspection',
+          date: '2026-12-07',
+          assignedTo: 'admin-1',
+          photoPaths: ['assigned/tm-1/front.png', '../bad-traversal.png'],
+        }),
+      })
+    );
+    expect(unsafeRes.status).toBe(400);
+
+    const res = await POST(
+      new Request('http://localhost:3000/api/tasks', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-tm-jwt',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Multi-photo inspection',
+          date: '2026-12-07',
+          assignedTo: 'admin-1',
+          photoPaths: ['assigned/tm-1/front.png', 'assigned/tm-1/back.jpg'],
+        }),
+      })
+    );
+    const body = await res.json();
+
+    expect(res.status).toBe(201);
+    expect(body.tasks).toHaveLength(1);
+    expect(body.tasks[0].photo_path).toBe('assigned/tm-1/front.png');
+    expect(body.tasks[0].photo_paths).toEqual([
+      'assigned/tm-1/front.png',
+      'assigned/tm-1/back.jpg',
+    ]);
+    expect(body.tasks[0].photo_url).toBe('https://signed.example/front.png');
+    expect(body.tasks[0].photo_urls).toEqual([
+      'https://signed.example/front.png',
+      'https://signed.example/back.jpg',
+    ]);
+  });
+
+  it('fetchSignedPhotoUrls caches signed URLs on client and clears cleanly on logout', async () => {
+    const { clearClientCache } = await import('@/lib/client-cache');
+    const { fetchSignedPhotoUrls } = await import('@/lib/photos');
+    clearClientCache();
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          urls: { 'assigned/u1/doc.pdf': 'https://signed.example/doc.pdf?t=1' },
+        }),
+        { status: 200 }
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = await fetchSignedPhotoUrls(['assigned/u1/doc.pdf'], 'jwt-1');
+    const second = await fetchSignedPhotoUrls(['assigned/u1/doc.pdf'], 'jwt-1');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(first['assigned/u1/doc.pdf']).toBe('https://signed.example/doc.pdf?t=1');
+    expect(second['assigned/u1/doc.pdf']).toBe('https://signed.example/doc.pdf?t=1');
+
+    clearClientCache();
+    vi.unstubAllGlobals();
+  });
+
+  it('verifyAuthenticatedUser never trusts unverified JWT sub if verified user.id differs', async () => {
+    const spoofedPayload = Buffer.from(
+      JSON.stringify({ sub: '11111111-1111-4111-8111-111111111111', exp: 9999999999 }),
+      'utf8'
+    ).toString('base64url');
+    const tokenWithMismatchedSub = `hdr.${spoofedPayload}.sig`;
+
+    getUserMock.mockResolvedValueOnce({
+      data: { user: { id: 'real-tm-1', email: 'real@example.com' } },
+      error: null,
+    });
+    profileSingleMock
+      .mockResolvedValueOnce({
+        data: { id: '11111111-1111-4111-8111-111111111111', name: 'Admin Spoof', role: 'admin' },
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: { id: 'real-tm-1', name: 'Real Teammate', role: 'teammate', email: 'real@example.com' },
+        error: null,
+      });
+
+    const { verifyAuthenticatedUser } = await import('@/lib/supabase-admin');
+    const res = await verifyAuthenticatedUser(
+      new Request('http://localhost:3000/api/users', {
+        headers: { Authorization: `Bearer ${tokenWithMismatchedSub}` },
+      })
+    );
+
+    expect(res.errorResponse).toBeNull();
+    expect(res.user?.id).toBe('real-tm-1');
+    expect(res.profile?.role).toBe('teammate');
   });
 });

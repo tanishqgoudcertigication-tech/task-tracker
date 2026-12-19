@@ -80,13 +80,17 @@ export function generateSecureId(byteLength: number = 16): string {
  * Safely extracts the requesting client IP from standard proxy headers.
  */
 export function getClientIp(request: Request): string {
-  const forwarded = request.headers.get('x-forwarded-for');
-  if (forwarded) {
-    const firstIp = forwarded.split(',')[0]?.trim();
-    if (firstIp) return firstIp;
-  }
+  const vercelIp = request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim();
+  if (vercelIp) return vercelIp;
+  const cfIp = request.headers.get('cf-connecting-ip')?.trim();
+  if (cfIp) return cfIp;
   const realIp = request.headers.get('x-real-ip')?.trim();
   if (realIp) return realIp;
+  const forwarded = request.headers.get('x-forwarded-for');
+  if (forwarded) {
+    const lastIp = forwarded.split(',').pop()?.trim();
+    if (lastIp) return lastIp;
+  }
   return '127.0.0.1';
 }
 
@@ -141,6 +145,23 @@ export function verifyImageMagicBytes(bytes: Uint8Array, mimeType: string): bool
         bytes[10] === 0x42 &&
         bytes[11] === 0x50
       );
+
+    case 'application/pdf': {
+      // PDF spec allows %PDF- header anywhere within the first 1024 bytes
+      const scanLimit = Math.min(bytes.length - 5, 1024);
+      for (let i = 0; i <= scanLimit; i++) {
+        if (
+          bytes[i] === 0x25 && // %
+          bytes[i + 1] === 0x50 && // P
+          bytes[i + 2] === 0x44 && // D
+          bytes[i + 3] === 0x46 && // F
+          bytes[i + 4] === 0x2d // -
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
 
     default:
       return false;

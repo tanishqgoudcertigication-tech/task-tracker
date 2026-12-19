@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin, verifyAuthenticatedUser } from '@/lib/supabase-admin';
-import { extensionForMimeType, validatePhotoFile } from '@/lib/photos';
+import {
+  ALLOWED_PHOTO_MIME_TYPES,
+  extensionForMimeType,
+  MAX_PHOTO_BYTES,
+  normalizeAttachmentMimeType,
+  validatePhotoFile,
+} from '@/lib/photos';
 import { consumeRateLimit, generateSecureId, verifyImageMagicBytes } from '@/lib/security';
 
 const PROOFS_BUCKET = 'proofs';
@@ -15,7 +21,7 @@ export async function POST(request: Request) {
     if (errorResponse) return errorResponse;
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const limit = consumeRateLimit(`upload:${user.id}`, 30, 10 * 60_000);
+    const limit = consumeRateLimit(`upload:${user.id}`, 60, 10 * 60_000);
     if (!limit.allowed) {
       return NextResponse.json(
         { error: 'Too many photo uploads. Please wait a few minutes and try again.' },
@@ -29,12 +35,18 @@ export async function POST(request: Request) {
     const taskIdEntry = formData.get('taskId');
 
     if (!(fileEntry instanceof File)) {
-      return NextResponse.json({ error: 'An image file is required.' }, { status: 400 });
+      return NextResponse.json({ error: 'An image or PDF file is required.' }, { status: 400 });
     }
 
-    const validationError = validatePhotoFile({
+    const effectiveMimeType = normalizeAttachmentMimeType({
       type: fileEntry.type,
+      name: fileEntry.name,
+    });
+
+    const validationError = validatePhotoFile({
+      type: effectiveMimeType,
       size: fileEntry.size,
+      name: fileEntry.name,
     });
     if (validationError) {
       return NextResponse.json({ error: validationError }, { status: 400 });
@@ -42,15 +54,15 @@ export async function POST(request: Request) {
 
     const arrayBuffer = await fileEntry.arrayBuffer();
     const bytes = new Uint8Array(arrayBuffer);
-    if (!verifyImageMagicBytes(bytes, fileEntry.type)) {
+    if (!verifyImageMagicBytes(bytes, effectiveMimeType)) {
       return NextResponse.json(
-        { error: 'Invalid or corrupted image file signature.' },
+        { error: 'Invalid or corrupted image/PDF file signature.' },
         { status: 400 }
       );
     }
 
     const kind = kindEntry === 'completed' ? 'completed' : 'assigned';
-    const ext = extensionForMimeType(fileEntry.type);
+    const ext = extensionForMimeType(effectiveMimeType);
     const uniqueSuffix = `${Date.now()}-${generateSecureId(8)}`;
     const safeTaskId =
       typeof taskIdEntry === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(taskIdEntry)
@@ -65,12 +77,51 @@ export async function POST(request: Request) {
     const buffer = Buffer.from(arrayBuffer);
 
     const supabaseAdmin = getSupabaseAdmin();
-    const { error: uploadError } = await supabaseAdmin.storage
+    let { error: uploadError } = await supabaseAdmin.storage
       .from(PROOFS_BUCKET)
       .upload(storagePath, buffer, {
-        contentType: fileEntry.type,
+        contentType: effectiveMimeType,
         upsert: false,
       });
+
+    // Ensure the private proofs bucket allows PDF & image MIME types if previously restricted
+    if (
+      uploadError &&
+      /mime|not supported|not allowed|bucket not found/i.test(uploadError.message || '')
+    ) {
+      const storageApi = supabaseAdmin.storage as {
+        updateBucket?: (
+          id: string,
+          opts: { public: boolean; fileSizeLimit: number; allowedMimeTypes: string[] }
+        ) => Promise<{ error: { message: string } | null }>;
+        createBucket?: (
+          id: string,
+          opts: { public: boolean; fileSizeLimit: number; allowedMimeTypes: string[] }
+        ) => Promise<{ error: { message: string } | null }>;
+      };
+
+      if (/bucket not found/i.test(uploadError.message || '') && typeof storageApi.createBucket === 'function') {
+        await storageApi.createBucket(PROOFS_BUCKET, {
+          public: false,
+          fileSizeLimit: MAX_PHOTO_BYTES,
+          allowedMimeTypes: [...ALLOWED_PHOTO_MIME_TYPES],
+        });
+      } else if (typeof storageApi.updateBucket === 'function') {
+        await storageApi.updateBucket(PROOFS_BUCKET, {
+          public: false,
+          fileSizeLimit: MAX_PHOTO_BYTES,
+          allowedMimeTypes: [...ALLOWED_PHOTO_MIME_TYPES],
+        });
+      }
+
+      const retry = await supabaseAdmin.storage
+        .from(PROOFS_BUCKET)
+        .upload(storagePath, buffer, {
+          contentType: effectiveMimeType,
+          upsert: false,
+        });
+      uploadError = retry.error;
+    }
 
     if (uploadError) {
       return NextResponse.json({ error: uploadError.message }, { status: 400 });

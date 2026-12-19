@@ -90,7 +90,7 @@ function resolveSingleUserState(
     return { state: 'completed_pending', done: true, reason: null, photoPath: legacyPath, photoUrl: legacyUrl };
   }
 
-  const photoPath = item.photo_path || null;
+  const photoPath = item.photo_path || item.photo_paths?.[0] || null;
   const photoUrl = photoPath ? signedUrls[photoPath] ?? null : null;
 
   if (!item.done) {

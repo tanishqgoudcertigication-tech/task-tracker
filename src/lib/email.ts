@@ -127,12 +127,14 @@ function buildResetEmailContent(resetUrl: string): {
   return { subject, text, html };
 }
 
-export async function sendPasswordResetEmail({
-  to,
-  resetUrl,
-}: SendResetEmailOptions): Promise<{ provider: 'resend' | 'smtp' }> {
+async function deliverEmail(params: {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<{ provider: 'resend' | 'smtp' }> {
   ensureSystemCACerts();
-  const { subject, text, html } = buildResetEmailContent(resetUrl);
+  const { to, subject, text, html } = params;
 
   const resendApiKey = process.env.RESEND_API_KEY?.trim();
   if (resendApiKey) {
@@ -188,4 +190,27 @@ export async function sendPasswordResetEmail({
   });
 
   return { provider: 'smtp' };
+}
+
+export async function sendPasswordResetEmail({
+  to,
+  resetUrl,
+}: SendResetEmailOptions): Promise<{ provider: 'resend' | 'smtp' }> {
+  const { subject, text, html } = buildResetEmailContent(resetUrl);
+  return deliverEmail({ to, subject, text, html });
+}
+
+export async function sendDeadlineReminderEmail(params: {
+  to: string;
+  name: string;
+  date: string;
+  pendingCount: number;
+}): Promise<{ provider: 'resend' | 'smtp' }> {
+  const safeName = escapeHtml(params.name);
+  const safeDate = escapeHtml(params.date);
+  const noun = params.pendingCount === 1 ? 'task' : 'tasks';
+  const subject = `Reminder: ${params.pendingCount} unsubmitted ${noun} for ${params.date}`;
+  const text = `Hi ${params.name},\n\nYou have ${params.pendingCount} unsubmitted ${noun} scheduled for ${params.date} in Task Tracker.\nPlease log in to submit your daily update.\n`;
+  const html = `<!doctype html><html lang="en"><body style="margin:0;padding:24px;background:#0F1215;color:#D9DEE5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"><div style="max-width:480px;margin:0 auto;background:#171A1F;border:1px solid #2A3038;border-radius:14px;padding:24px;"><h2 style="margin:0 0 12px;color:#E6EAF0;font-weight:500;">Daily Task Reminder</h2><p style="margin:0 0 12px;font-size:14px;">Hi ${safeName},</p><p style="margin:0;font-size:14px;line-height:1.5;">You have <strong>${params.pendingCount}</strong> unsubmitted ${noun} scheduled for <strong>${safeDate}</strong> in Task Tracker. Please submit your update when ready.</p></div></body></html>`;
+  return deliverEmail({ to: params.to, subject, text, html });
 }

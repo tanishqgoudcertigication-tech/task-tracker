@@ -22,19 +22,31 @@ import { Toast } from '@/components/ui/toast';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ProgressBar } from '@/components/ui/progress-bar';
-import { PhotoPicker } from '@/components/ui/photo-picker';
+import { PhotoPicker, type SelectedPhotoAttachment } from '@/components/ui/photo-picker';
 import { PhotoLightbox } from '@/components/ui/photo-lightbox';
+import { AttachmentThumb } from '@/components/ui/attachment-thumb';
 import { useAuth } from '@/context/auth-context';
 import { supabase, Task, Submission, TaskStatusItem } from '@/lib/supabase';
-import { fetchSignedPhotoUrls, uploadTaskPhoto } from '@/lib/photos';
-import { getCachedValue, setCachedValue, invalidateCachePrefixes } from '@/lib/client-cache';
+import { fetchSignedPhotoUrls, uploadMultipleTaskPhotos } from '@/lib/photos';
+import {
+  coalesceRequest,
+  getCachedValue,
+  isCacheFresh,
+  setCachedValue,
+  invalidateCachePrefixes,
+} from '@/lib/client-cache';
+import { getAccessTokenCoalesced } from '@/lib/api-client';
 import { getTodayIST, formatISTDisplayDate } from '@/lib/date';
+import {
+  loadOfflineTodaySnapshot,
+  saveOfflineTodaySnapshot,
+} from '@/lib/offline-cache';
 
 function buildSubmissionSnapshot(subs: Submission[], date: string) {
   const todaySub = subs.find((s) => s.date === date) || null;
   const choices: Record<string, 'done' | 'not_done'> = {};
   const reasons: Record<string, string> = {};
-  const photoPaths: Record<string, string> = {};
+  const photoPaths: Record<string, string[]> = {};
   const pathsToSign: string[] = [];
 
   if (todaySub?.task_status && Array.isArray(todaySub.task_status)) {
@@ -43,9 +55,15 @@ function buildSubmissionSnapshot(subs: Submission[], date: string) {
       if (item.reason) {
         reasons[item.task_id] = item.reason;
       }
-      if (item.photo_path) {
-        photoPaths[item.task_id] = item.photo_path;
-        pathsToSign.push(item.photo_path);
+      const itemPaths = Array.from(
+        new Set([
+          ...(Array.isArray(item.photo_paths) ? item.photo_paths.filter(Boolean) : []),
+          ...(item.photo_path ? [item.photo_path] : []),
+        ])
+      );
+      if (itemPaths.length > 0) {
+        photoPaths[item.task_id] = itemPaths;
+        pathsToSign.push(...itemPaths);
       }
     });
   }
@@ -84,17 +102,19 @@ function TodayContent() {
   );
   const [touchedReasons, setTouchedReasons] = useState<Record<string, boolean>>({});
 
-  // Completion photos per task
-  const [completedPhotoFiles, setCompletedPhotoFiles] = useState<Record<string, File>>({});
-  const [completedPhotoPreviews, setCompletedPhotoPreviews] = useState<Record<string, string>>({});
-  const [existingCompletedPhotoPaths, setExistingCompletedPhotoPaths] = useState<Record<string, string>>(
-    () => initialSubSnap?.photoPaths ?? {}
-  );
+  // Completion photos per task (supports multi-file & folder uploads)
+  const [completedPhotoItems, setCompletedPhotoItems] = useState<
+    Record<string, SelectedPhotoAttachment[]>
+  >({});
+  const [existingCompletedPhotoPaths, setExistingCompletedPhotoPaths] = useState<
+    Record<string, string[]>
+  >(() => initialSubSnap?.photoPaths ?? {});
   const [signedCompletedUrls, setSignedCompletedUrls] = useState<Record<string, string>>({});
   const [lightboxPhoto, setLightboxPhoto] = useState<{
     title: string;
     subtitle?: string | null;
     url: string | null;
+    urls?: string[] | null;
   } | null>(null);
 
   // Submission state
@@ -138,62 +158,97 @@ function TodayContent() {
     const cacheKey = `${currentUserId}:today:${todayDate}`;
 
     async function loadData() {
-      const token = (await supabase.auth.getSession()).data.session?.access_token;
+      const token = await getAccessTokenCoalesced();
 
-      const tasksPromise: Promise<{ tasks: Task[]; error: string | null }> = (async () => {
-        try {
-          if (token) {
-            const res = await fetch(`/api/tasks?date=${encodeURIComponent(todayDate)}`, {
-              headers: { Authorization: `Bearer ${token}` },
+      if (refreshKey === 0 && isCacheFresh(cacheKey, 15_000)) {
+        const fresh = getCachedValue<{ tasks: Task[]; submissions: Submission[] }>(cacheKey);
+        if (fresh) {
+          setTasks(fresh.tasks);
+          setTasksError(null);
+          setTasksLoading(false);
+          const pathsToSign = applySubmissionsSnapshot(fresh.submissions);
+          setSubmissionLoading(false);
+          if (pathsToSign.length > 0 && token) {
+            fetchSignedPhotoUrls(pathsToSign, token).then((urls) => {
+              if (!ignore) setSignedCompletedUrls(urls);
             });
-            const body = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(body.error || 'Failed to load tasks.');
-            const relevant = ((body.tasks || []) as Task[]).filter(
-              (t) => !t.assigned_to || t.assigned_to === currentUserId
-            );
-            return { tasks: relevant, error: null };
           }
-          const { data, error } = await supabase
-            .from('tasks')
-            .select('*')
-            .eq('date', todayDate)
-            .or(`assigned_to.is.null,assigned_to.eq.${currentUserId}`)
-            .order('id', { ascending: true });
-          if (error) throw error;
-          return { tasks: data || [], error: null };
-        } catch (err: unknown) {
-          return {
-            tasks: [],
-            error: err instanceof Error ? err.message : 'Failed to load tasks.',
-          };
+          return;
         }
-      })();
+      }
 
-      const subsPromise: Promise<{ submissions: Submission[]; error: string | null }> = (async () => {
-        try {
-          const { data, error } = await supabase
-            .from('submissions')
-            .select('*')
-            .eq('user_id', currentUserId)
-            .order('date', { ascending: false });
-          if (error) throw error;
-          return { submissions: data || [], error: null };
-        } catch (err: unknown) {
-          return {
-            submissions: [],
-            error: err instanceof Error ? err.message : 'Failed to load submission.',
-          };
+      const [tasksOutcome, subsOutcome] = await coalesceRequest(cacheKey, async () => {
+        const tasksPromise: Promise<{ tasks: Task[]; error: string | null }> = (async () => {
+          try {
+            if (token) {
+              const res = await fetch(`/api/tasks?date=${encodeURIComponent(todayDate)}`, {
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              const body = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(body.error || 'Failed to load tasks.');
+              const relevant = ((body.tasks || []) as Task[]).filter(
+                (t) => !t.assigned_to || t.assigned_to === currentUserId
+              );
+              return { tasks: relevant, error: null };
+            }
+            const { data, error } = await supabase
+              .from('tasks')
+              .select('*')
+              .eq('date', todayDate)
+              .or(`assigned_to.is.null,assigned_to.eq.${currentUserId}`)
+              .order('id', { ascending: true });
+            if (error) throw error;
+            return { tasks: data || [], error: null };
+          } catch (err: unknown) {
+            return {
+              tasks: [],
+              error: err instanceof Error ? err.message : 'Failed to load tasks.',
+            };
+          }
+        })();
+
+        const subsPromise: Promise<{ submissions: Submission[]; error: string | null }> = (async () => {
+          try {
+            const { data, error } = await supabase
+              .from('submissions')
+              .select('*')
+              .eq('user_id', currentUserId)
+              .order('date', { ascending: false });
+            if (error) throw error;
+            return { submissions: data || [], error: null };
+          } catch (err: unknown) {
+            return {
+              submissions: [],
+              error: err instanceof Error ? err.message : 'Failed to load submission.',
+            };
+          }
+        })();
+
+        const outcomes = await Promise.all([tasksPromise, subsPromise]);
+        if (!outcomes[0].error && !outcomes[1].error) {
+          setCachedValue(cacheKey, {
+            tasks: outcomes[0].tasks,
+            submissions: outcomes[1].submissions,
+          });
         }
-      })();
-
-      const [tasksOutcome, subsOutcome] = await Promise.all([tasksPromise, subsPromise]);
+        return outcomes;
+      });
       if (ignore) return;
 
       if (tasksOutcome.error) {
-        setTasksError(tasksOutcome.error);
+        const offline = loadOfflineTodaySnapshot(currentUserId!, todayDate);
+        if (offline && offline.tasks.length > 0) {
+          setTasks(offline.tasks);
+          setTasksError(
+            `Offline snapshot (read-only) — ${tasksOutcome.error}`
+          );
+        } else {
+          setTasksError(tasksOutcome.error);
+        }
       } else {
         setTasks(tasksOutcome.tasks);
         setTasksError(null);
+        saveOfflineTodaySnapshot(currentUserId!, todayDate, tasksOutcome.tasks);
       }
       setTasksLoading(false);
 
@@ -281,31 +336,44 @@ function TodayContent() {
     try {
       const token = (await supabase.auth.getSession()).data.session?.access_token;
 
-      // Upload any newly attached per-task completion photos
-      const uploadedPaths: Record<string, string> = {};
+      // Upload any newly attached per-task completion photos (single, multi-file, or folder)
+      const uploadedPaths: Record<string, string[]> = {};
       for (const task of tasks) {
         if (taskChoices[task.id] !== 'done') continue;
-        const pendingFile = completedPhotoFiles[task.id];
-        if (pendingFile) {
+        const pendingFiles = (completedPhotoItems[task.id] || [])
+          .map((item) => item.file)
+          .filter((f): f is File => Boolean(f));
+        if (pendingFiles.length > 0) {
           if (!token) {
             throw new Error('Session expired. Please sign in again to upload photos.');
           }
-          const result = await uploadTaskPhoto(pendingFile, 'completed', token, task.id);
-          uploadedPaths[task.id] = result.path;
+          const result = await uploadMultipleTaskPhotos(
+            pendingFiles,
+            'completed',
+            token,
+            task.id
+          );
+          uploadedPaths[task.id] = result.paths;
         }
       }
 
       const taskStatusPayload: TaskStatusItem[] = tasks.map((t) => {
         const isDone = taskChoices[t.id] === 'done';
-        const resolvedPhotoPath = isDone
-          ? uploadedPaths[t.id] || existingCompletedPhotoPaths[t.id] || undefined
-          : undefined;
+        const mergedPaths = isDone
+          ? [
+              ...(existingCompletedPhotoPaths[t.id] || []),
+              ...(uploadedPaths[t.id] || []),
+            ]
+          : [];
+        const uniquePaths = Array.from(new Set(mergedPaths));
+        const primaryPath = uniquePaths[0];
         return {
           task_id: t.id,
           title: t.title,
           done: isDone,
           reason: !isDone ? (taskReasons[t.id] || '').trim() : undefined,
-          ...(resolvedPhotoPath ? { photo_path: resolvedPhotoPath } : {}),
+          ...(primaryPath ? { photo_path: primaryPath } : {}),
+          ...(uniquePaths.length > 0 ? { photo_paths: uniquePaths } : {}),
         };
       });
 
@@ -339,9 +407,10 @@ function TodayContent() {
         if (insertError) throw insertError;
       }
 
-      Object.values(completedPhotoPreviews).forEach((url) => URL.revokeObjectURL(url));
-      setCompletedPhotoFiles({});
-      setCompletedPhotoPreviews({});
+      Object.values(completedPhotoItems)
+        .flat()
+        .forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      setCompletedPhotoItems({});
       invalidateCachePrefixes(['today:', 'calendar:', 'admin:', 'reports:', 'notifications:', 'tasks-progress:']);
       setSubmitSuccess('Daily tasks submitted successfully!');
       setRefreshKey((k) => k + 1);
@@ -575,8 +644,17 @@ function TodayContent() {
                   {filteredTasks.map((task) => {
                     const isTaskDone = taskChoices[task.id] === 'done';
                     const reason = taskReasons[task.id] || '';
-                    const completedPath = existingCompletedPhotoPaths[task.id];
-                    const completedUrl = completedPath ? signedCompletedUrls[completedPath] : null;
+                    const assignedUrls = task.photo_urls?.length
+                      ? task.photo_urls
+                      : task.photo_url
+                        ? [task.photo_url]
+                        : [];
+                    const assignedUrl = assignedUrls[0] ?? null;
+                    const completedPaths = existingCompletedPhotoPaths[task.id] ?? [];
+                    const completedUrls = completedPaths
+                      .map((path) => signedCompletedUrls[path])
+                      .filter(Boolean);
+                    const completedUrl = completedUrls[0] ?? null;
 
                     return (
                       <li
@@ -620,33 +698,33 @@ function TodayContent() {
                           </span>
                         </div>
 
-                        {(task.photo_url || completedUrl) && (
+                        {(assignedUrl || completedUrl) && (
                           <div className="pl-8 flex flex-wrap items-center gap-3">
-                            {task.photo_url && (
+                            {assignedUrl && (
                               <button
                                 type="button"
                                 onClick={() =>
                                   setLightboxPhoto({
-                                    title: `${task.title} — Reference Photo`,
+                                    title: `${task.title} — Reference Photo${assignedUrls.length > 1 ? 's' : ''}`,
                                     subtitle: task.assigned_by_name
                                       ? `Assigned by ${task.assigned_by_name}`
                                       : 'Task assignment reference photo',
-                                    url: task.photo_url ?? null,
+                                    url: assignedUrl,
+                                    urls: assignedUrls,
                                   })
                                 }
                                 className="inline-flex items-center gap-2 p-1.5 pr-2.5 rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] hover:border-[var(--tt-accent)] transition-colors cursor-pointer"
                               >
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={task.photo_url}
-                                  alt={`Assigned photo for ${task.title}`}
-                                  width={32}
-                                  height={32}
-                                  loading="lazy"
+                                <AttachmentThumb
+                                  src={assignedUrl}
+                                  alt={`Assigned file for ${task.title}`}
+                                  size={32}
                                   className="w-8 h-8 rounded object-cover"
                                 />
                                 <span className="text-[11px] font-medium text-[var(--tt-text)]">
-                                  Assigned photo
+                                  {assignedUrls.length > 1
+                                    ? `Assigned files (${assignedUrls.length})`
+                                    : 'Assigned file'}
                                 </span>
                               </button>
                             )}
@@ -656,24 +734,24 @@ function TodayContent() {
                                 type="button"
                                 onClick={() =>
                                   setLightboxPhoto({
-                                    title: `${task.title} — Completion Photo`,
+                                    title: `${task.title} — Completion Proof${completedUrls.length > 1 ? 's' : ''}`,
                                     subtitle: 'Submitted task completion proof',
                                     url: completedUrl,
+                                    urls: completedUrls,
                                   })
                                 }
                                 className="inline-flex items-center gap-2 p-1.5 pr-2.5 rounded-lg border border-[#34C759]/40 bg-[var(--tt-card)] hover:border-[#34C759] transition-colors cursor-pointer"
                               >
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
+                                <AttachmentThumb
                                   src={completedUrl}
-                                  alt={`Completion photo for ${task.title}`}
-                                  width={32}
-                                  height={32}
-                                  loading="lazy"
+                                  alt={`Completion proof for ${task.title}`}
+                                  size={32}
                                   className="w-8 h-8 rounded object-cover"
                                 />
                                 <span className="text-[11px] font-medium text-[var(--tt-green)]">
-                                  Completion photo
+                                  {completedUrls.length > 1
+                                    ? `Completion proofs (${completedUrls.length})`
+                                    : 'Completion proof'}
                                 </span>
                               </button>
                             )}
@@ -740,25 +818,27 @@ function TodayContent() {
                                   type="button"
                                   onClick={() =>
                                     setLightboxPhoto({
-                                      title: `${task.title} — Reference Photo`,
+                                      title: `${task.title} — Reference Photos`,
                                       subtitle: task.assigned_by_name
                                         ? `Assigned by ${task.assigned_by_name}`
-                                        : 'Task assignment reference photo',
+                                        : 'Task assignment reference photos',
                                       url: task.photo_url ?? null,
+                                      urls: task.photo_urls ?? (task.photo_url ? [task.photo_url] : null),
                                     })
                                   }
                                   className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] hover:border-[var(--tt-accent)] text-[11px] font-medium text-[var(--tt-text)] transition-colors cursor-pointer"
                                 >
-                                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                                  <img
+                                  <AttachmentThumb
                                     src={task.photo_url}
-                                    alt={`Reference photo for ${task.title}`}
-                                    width={20}
-                                    height={20}
-                                    loading="lazy"
+                                    alt={`Reference file for ${task.title}`}
+                                    size={20}
                                     className="w-5 h-5 rounded object-cover"
                                   />
-                                  <span>View assigned photo</span>
+                                  <span>
+                                    {task.photo_urls && task.photo_urls.length > 1
+                                      ? `View ${task.photo_urls.length} files`
+                                      : 'View assigned file'}
+                                  </span>
                                 </button>
                               )}
                             </div>
@@ -794,43 +874,56 @@ function TodayContent() {
                           </div>
                         </div>
 
-                        {/* Optional completion photo when marked Done */}
+                        {/* Optional completion photos / folder when marked Done */}
                         {isDone && (
                           <div className="pt-2 border-t border-[var(--tt-border-subtle)]">
                             <PhotoPicker
                               compact
-                              label="Completion Photo (Optional)"
-                              previewUrl={
-                                completedPhotoPreviews[task.id] ||
-                                (existingCompletedPhotoPaths[task.id]
-                                  ? signedCompletedUrls[existingCompletedPhotoPaths[task.id]] || null
-                                  : null)
-                              }
-                              fileName={
-                                completedPhotoFiles[task.id]?.name ||
-                                (existingCompletedPhotoPaths[task.id]
-                                  ? 'Previously attached completion photo'
-                                  : null)
-                              }
+                              multiple
+                              label="Completion Photos or Folder (Optional)"
+                              attachments={[
+                                ...(existingCompletedPhotoPaths[task.id] || [])
+                                  .filter((path) => Boolean(signedCompletedUrls[path]))
+                                  .map((path, idx) => ({
+                                    id: `existing-${path}`,
+                                    previewUrl: signedCompletedUrls[path],
+                                    name: `Previously attached #${idx + 1}`,
+                                  })),
+                                ...(completedPhotoItems[task.id] || []),
+                              ]}
                               disabled={submitting}
-                              onSelect={(file, previewUrl) => {
-                                setCompletedPhotoPreviews((prev) => {
-                                  if (prev[task.id]) URL.revokeObjectURL(prev[task.id]);
-                                  return { ...prev, [task.id]: previewUrl };
-                                });
-                                setCompletedPhotoFiles((prev) => ({
+                              onSelectFiles={(incoming) => {
+                                setCompletedPhotoItems((prev) => ({
                                   ...prev,
-                                  [task.id]: file,
+                                  [task.id]: [...(prev[task.id] || []), ...incoming].slice(0, 10),
                                 }));
                               }}
-                              onRemove={() => {
-                                setCompletedPhotoPreviews((prev) => {
-                                  if (prev[task.id]) URL.revokeObjectURL(prev[task.id]);
-                                  const next = { ...prev };
-                                  delete next[task.id];
-                                  return next;
+                              onRemoveItem={(itemId) => {
+                                if (itemId.startsWith('existing-')) {
+                                  const pathToRemove = itemId.slice('existing-'.length);
+                                  setExistingCompletedPhotoPaths((prev) => ({
+                                    ...prev,
+                                    [task.id]: (prev[task.id] || []).filter(
+                                      (p) => p !== pathToRemove
+                                    ),
+                                  }));
+                                  return;
+                                }
+                                setCompletedPhotoItems((prev) => {
+                                  const list = prev[task.id] || [];
+                                  const target = list.find((p) => p.id === itemId);
+                                  if (target) URL.revokeObjectURL(target.previewUrl);
+                                  return {
+                                    ...prev,
+                                    [task.id]: list.filter((p) => p.id !== itemId),
+                                  };
                                 });
-                                setCompletedPhotoFiles((prev) => {
+                              }}
+                              onClearAll={() => {
+                                setCompletedPhotoItems((prev) => {
+                                  for (const item of prev[task.id] || []) {
+                                    URL.revokeObjectURL(item.previewUrl);
+                                  }
                                   const next = { ...prev };
                                   delete next[task.id];
                                   return next;
@@ -1074,6 +1167,7 @@ function TodayContent() {
         title={lightboxPhoto?.title || 'Task Photo'}
         subtitle={lightboxPhoto?.subtitle}
         imageUrl={lightboxPhoto?.url ?? null}
+        imageUrls={lightboxPhoto?.urls}
       />
     </DashboardShell>
   );

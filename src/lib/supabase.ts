@@ -1,4 +1,5 @@
 import { createClient, User } from '@supabase/supabase-js';
+import { coalesceRequest } from './client-cache';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -87,6 +88,8 @@ export interface Task {
   assigned_to: string | null;
   photo_path?: string | null;
   photo_url?: string | null;
+  photo_paths?: string[] | null;
+  photo_urls?: string[] | null;
   assigned_by?: string | null;
   assigned_by_name?: string | null;
 }
@@ -97,6 +100,7 @@ export interface TaskStatusItem {
   done: boolean;
   reason?: string;
   photo_path?: string | null;
+  photo_paths?: string[] | null;
 }
 
 export interface Submission {
@@ -108,29 +112,73 @@ export interface Submission {
   task_status?: TaskStatusItem[] | null;
 }
 
+const BASIC_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Lightweight synchronous login input validation to avoid unnecessary auth network calls.
+ */
+export function validateLoginInput(
+  rawEmail: string,
+  password: string
+): { email: string; error: string | null } {
+  const email = rawEmail.trim().toLowerCase();
+  if (!email) {
+    return { email, error: 'Please enter your email address.' };
+  }
+  if (!BASIC_EMAIL_REGEX.test(email)) {
+    return { email, error: 'Please enter a valid email address.' };
+  }
+  if (!password) {
+    return { email, error: 'Please enter your password.' };
+  }
+  return { email, error: null };
+}
+
+/**
+ * Detects transient network/fetch failures where a single short retry is worthwhile.
+ */
+export function isTransientNetworkError(error: Error | null | undefined): boolean {
+  if (!error) return false;
+  const msg = error.message.toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('fetch failed') ||
+    msg.includes('network') ||
+    msg.includes('timeout') ||
+    msg.includes('load failed')
+  );
+}
+
 /**
  * Fetch a user's profile row directly by user ID without making an extra /auth/v1/user call.
+ * Concurrent requests for the same userId are coalesced into a single HTTP round-trip.
  */
 export async function fetchProfileByUserId(userId: string): Promise<{
   profile: Profile | null;
   error: Error | null;
 }> {
-  try {
-    const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('id, name, role, email')
-      .eq('id', userId)
-      .single();
-
-    if (profileError) {
-      return { profile: null, error: new Error(profileError.message) };
-    }
-
-    return { profile: profile as Profile, error: null };
-  } catch (err: unknown) {
-    const error = err instanceof Error ? err : new Error(String(err));
-    return { profile: null, error };
+  if (!userId) {
+    return { profile: null, error: new Error('Missing user ID.') };
   }
+
+  return coalesceRequest(`profile:${userId}`, async () => {
+    try {
+      const { data: profile, error: profileError } = await supabase
+        .from('profiles')
+        .select('id, name, role, email')
+        .eq('id', userId)
+        .single();
+
+      if (profileError) {
+        return { profile: null, error: new Error(profileError.message) };
+      }
+
+      return { profile: profile as Profile, error: null };
+    } catch (err: unknown) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      return { profile: null, error };
+    }
+  });
 }
 
 /**

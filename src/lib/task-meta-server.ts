@@ -3,6 +3,7 @@ import { generateSecureId } from './security';
 
 export interface TaskMetaRecord {
   photoPath?: string | null;
+  photoPaths?: string[] | null;
   assignedBy?: string | null;
   assignedByName?: string | null;
 }
@@ -13,15 +14,20 @@ interface BatchTaskMetaRecord extends TaskMetaRecord {
 
 const PROOFS_BUCKET = 'proofs';
 const TASK_META_PREFIX = 'task-meta';
-const SERVER_META_CACHE_TTL_MS = 15_000;
-const SIGNED_URL_CACHE_TTL_MS = 15 * 60_000;
+const SERVER_META_CACHE_TTL_MS = 60_000;
+const SIGNED_URL_CACHE_TTL_MS = 25 * 60_000;
 
-interface ServerMetaCache {
-  allMeta: Record<string, TaskMetaRecord>;
+interface MetaDirectorySnapshot {
+  singleFileIds: Set<string>;
+  batchFiles: string[];
   expiresAt: number;
 }
 
-let serverMetaCache: ServerMetaCache | null = null;
+let directorySnapshot: MetaDirectorySnapshot | null = null;
+let inFlightListPromise: Promise<MetaDirectorySnapshot | null> | null = null;
+const loadedBatchFiles = new Set<string>();
+const batchMetaByTaskId = new Map<string, TaskMetaRecord>();
+const singleMetaByTaskId = new Map<string, { meta: TaskMetaRecord | null; expiresAt: number }>();
 const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
 
 function isTestEnv(): boolean {
@@ -32,7 +38,11 @@ function isTestEnv(): boolean {
  * Clears the server-side metadata cache after writes or deletes.
  */
 export function invalidateTaskMetadataCache(): void {
-  serverMetaCache = null;
+  directorySnapshot = null;
+  inFlightListPromise = null;
+  loadedBatchFiles.clear();
+  batchMetaByTaskId.clear();
+  singleMetaByTaskId.clear();
 }
 
 /**
@@ -46,12 +56,20 @@ export async function writeTaskMetadata(
 ): Promise<void> {
   const normalizedIds = taskIds.map((id) => String(id)).filter(Boolean);
   if (normalizedIds.length === 0) return;
-  if (!meta.photoPath && !meta.assignedBy && !meta.assignedByName) return;
+
+  const mergedPaths = Array.from(
+    new Set([
+      ...(Array.isArray(meta.photoPaths) ? meta.photoPaths.filter(Boolean) : []),
+      ...(meta.photoPath ? [meta.photoPath] : []),
+    ])
+  );
+  if (mergedPaths.length === 0 && !meta.assignedBy && !meta.assignedByName) return;
 
   invalidateTaskMetadataCache();
 
   const cleanMeta: TaskMetaRecord = {
-    photoPath: meta.photoPath || null,
+    photoPath: mergedPaths[0] || null,
+    photoPaths: mergedPaths.length > 0 ? mergedPaths : null,
     assignedBy: meta.assignedBy || null,
     assignedByName: meta.assignedByName || null,
   };
@@ -86,8 +104,63 @@ export async function writeTaskMetadata(
   }
 }
 
+async function loadMetaDirectorySnapshot(
+  supabaseAdmin: SupabaseClient
+): Promise<MetaDirectorySnapshot | null> {
+  const now = Date.now();
+  if (!isTestEnv() && directorySnapshot && now < directorySnapshot.expiresAt) {
+    return directorySnapshot;
+  }
+
+  if (!isTestEnv() && inFlightListPromise) {
+    return await inFlightListPromise;
+  }
+
+  const runList = async (): Promise<MetaDirectorySnapshot | null> => {
+    const { data: entries, error: listError } = await supabaseAdmin.storage
+      .from(PROOFS_BUCKET)
+      .list(TASK_META_PREFIX, { limit: 1000 });
+
+    if (listError || !entries) {
+      return null;
+    }
+
+    const singleFileIds = new Set<string>();
+    const batchFiles: string[] = [];
+
+    for (const entry of entries) {
+      if (!entry.name.endsWith('.json')) continue;
+      if (entry.name.startsWith('batch-')) {
+        batchFiles.push(entry.name);
+      } else {
+        singleFileIds.add(entry.name.slice(0, -'.json'.length));
+      }
+    }
+
+    const snapshot: MetaDirectorySnapshot = {
+      singleFileIds,
+      batchFiles,
+      expiresAt: Date.now() + SERVER_META_CACHE_TTL_MS,
+    };
+    if (!isTestEnv()) {
+      directorySnapshot = snapshot;
+    }
+    return snapshot;
+  };
+
+  if (isTestEnv()) {
+    return await runList();
+  }
+
+  inFlightListPromise = runList().finally(() => {
+    inFlightListPromise = null;
+  });
+  return await inFlightListPromise;
+}
+
 /**
- * Reads task assignment metadata for the requested task IDs from the private proofs bucket.
+ * Reads task assignment metadata for the requested task IDs from the private proofs bucket,
+ * fetching only uncached batch metadata and the specific single-task files needed.
  */
 export async function readTaskMetadataMap(
   supabaseAdmin: SupabaseClient,
@@ -96,49 +169,64 @@ export async function readTaskMetadataMap(
   const result: Record<string, TaskMetaRecord> = {};
   if (taskIds.length === 0) return result;
 
-  const normalizedRequested = taskIds.map((id) => String(id));
+  const normalizedRequested = Array.from(new Set(taskIds.map((id) => String(id))));
   const targetSet = new Set(normalizedRequested);
+  const useCache = !isTestEnv();
+  const now = Date.now();
 
-  if (!isTestEnv() && serverMetaCache && Date.now() < serverMetaCache.expiresAt) {
-    for (const id of normalizedRequested) {
-      if (serverMetaCache.allMeta[id]) {
-        result[id] = serverMetaCache.allMeta[id];
+  if (useCache && directorySnapshot && now < directorySnapshot.expiresAt) {
+    let allResolved = true;
+    for (const tid of normalizedRequested) {
+      const singleEntry = singleMetaByTaskId.get(tid);
+      if (singleEntry && now < singleEntry.expiresAt) {
+        if (singleEntry.meta) result[tid] = singleEntry.meta;
+        continue;
       }
+      const batchEntry = batchMetaByTaskId.get(tid);
+      if (batchEntry) {
+        result[tid] = batchEntry;
+        continue;
+      }
+      if (!directorySnapshot.singleFileIds.has(tid)) {
+        continue;
+      }
+      allResolved = false;
+      break;
     }
+    const hasUncachedBatch = directorySnapshot.batchFiles.some((f) => !loadedBatchFiles.has(f));
+    if (allResolved && !hasUncachedBatch) {
+      return result;
+    }
+  }
+
+  const snapshot = await loadMetaDirectorySnapshot(supabaseAdmin);
+  if (!snapshot) {
     return result;
   }
 
-  const { data: entries, error: listError } = await supabaseAdmin.storage
-    .from(PROOFS_BUCKET)
-    .list(TASK_META_PREFIX, { limit: 1000 });
-
-  if (listError || !entries || entries.length === 0) {
-    return result;
-  }
-
-  const cacheAll = !isTestEnv();
-  const fullMap: Record<string, TaskMetaRecord> = {};
   const filesToRead: string[] = [];
-  for (const entry of entries) {
-    if (!entry.name.endsWith('.json')) continue;
-    if (cacheAll || entry.name.startsWith('batch-')) {
-      filesToRead.push(entry.name);
+  for (const batchFile of snapshot.batchFiles) {
+    if (!useCache || !loadedBatchFiles.has(batchFile)) {
+      filesToRead.push(batchFile);
+    }
+  }
+  for (const tid of normalizedRequested) {
+    if (!snapshot.singleFileIds.has(tid)) {
+      if (useCache) {
+        singleMetaByTaskId.set(tid, {
+          meta: null,
+          expiresAt: Date.now() + SERVER_META_CACHE_TTL_MS,
+        });
+      }
       continue;
     }
-    const id = entry.name.slice(0, -'.json'.length);
-    if (targetSet.has(id)) {
-      filesToRead.push(entry.name);
+    const cachedSingle = useCache ? singleMetaByTaskId.get(tid) : undefined;
+    if (!cachedSingle || now >= cachedSingle.expiresAt) {
+      filesToRead.push(`${tid}.json`);
     }
   }
 
-  if (filesToRead.length === 0) {
-    if (cacheAll) {
-      serverMetaCache = { allMeta: {}, expiresAt: Date.now() + SERVER_META_CACHE_TTL_MS };
-    }
-    return result;
-  }
-
-  // Download metadata files in bounded parallel chunks
+  // Download only needed metadata files in bounded parallel chunks
   const CHUNK_SIZE = 15;
   for (let i = 0; i < filesToRead.length; i += CHUNK_SIZE) {
     const chunk = filesToRead.slice(i, i + CHUNK_SIZE);
@@ -152,27 +240,39 @@ export async function readTaskMetadataMap(
           const text = await data.text();
           const parsed = JSON.parse(text) as TaskMetaRecord & { taskIds?: string[] };
 
+          const resolvedPaths = Array.from(
+            new Set([
+              ...(Array.isArray(parsed.photoPaths)
+                ? parsed.photoPaths.filter(Boolean)
+                : []),
+              ...(parsed.photoPath ? [parsed.photoPath] : []),
+            ])
+          );
+
+          const metaRec: TaskMetaRecord = {
+            photoPath: resolvedPaths[0] || null,
+            photoPaths: resolvedPaths.length > 0 ? resolvedPaths : null,
+            assignedBy: parsed.assignedBy || null,
+            assignedByName: parsed.assignedByName || null,
+          };
+
           if (fileName.startsWith('batch-') && Array.isArray(parsed.taskIds)) {
+            if (useCache) loadedBatchFiles.add(fileName);
             for (const rawTid of parsed.taskIds) {
               const tid = String(rawTid);
-              const metaRec: TaskMetaRecord = {
-                photoPath: parsed.photoPath || null,
-                assignedBy: parsed.assignedBy || null,
-                assignedByName: parsed.assignedByName || null,
-              };
-              fullMap[tid] = metaRec;
+              if (useCache) batchMetaByTaskId.set(tid, metaRec);
               if (targetSet.has(tid)) {
                 result[tid] = metaRec;
               }
             }
           } else {
             const tid = fileName.slice(0, -'.json'.length);
-            const metaRec: TaskMetaRecord = {
-              photoPath: parsed.photoPath || null,
-              assignedBy: parsed.assignedBy || null,
-              assignedByName: parsed.assignedByName || null,
-            };
-            fullMap[tid] = metaRec;
+            if (useCache) {
+              singleMetaByTaskId.set(tid, {
+                meta: metaRec,
+                expiresAt: Date.now() + SERVER_META_CACHE_TTL_MS,
+              });
+            }
             if (targetSet.has(tid)) {
               result[tid] = metaRec;
             }
@@ -184,11 +284,21 @@ export async function readTaskMetadataMap(
     );
   }
 
-  if (cacheAll) {
-    serverMetaCache = {
-      allMeta: fullMap,
-      expiresAt: Date.now() + SERVER_META_CACHE_TTL_MS,
-    };
+  // Fill any remaining cached hits for requested IDs
+  if (useCache) {
+    const finishNow = Date.now();
+    for (const tid of normalizedRequested) {
+      if (result[tid]) continue;
+      const cachedSingle = singleMetaByTaskId.get(tid);
+      if (cachedSingle && finishNow < cachedSingle.expiresAt && cachedSingle.meta) {
+        result[tid] = cachedSingle.meta;
+        continue;
+      }
+      const batchMeta = batchMetaByTaskId.get(tid);
+      if (batchMeta) {
+        result[tid] = batchMeta;
+      }
+    }
   }
 
   return result;

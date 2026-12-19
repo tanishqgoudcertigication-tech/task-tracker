@@ -21,6 +21,21 @@ function isValidIsoDate(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
+async function signPhotoPathList(
+  supabaseAdmin: ReturnType<typeof getSupabaseAdmin>,
+  paths: string[]
+): Promise<Record<string, string>> {
+  if (paths.length === 0) return {};
+  if (paths.length === 1) {
+    const singlePath = paths[0];
+    const { data } = await supabaseAdmin.storage
+      .from(PROOFS_BUCKET)
+      .createSignedUrl(singlePath, 3600);
+    return data?.signedUrl ? { [singlePath]: data.signedUrl } : {};
+  }
+  return getSignedUrlsCached(supabaseAdmin, paths);
+}
+
 /**
  * Generates count inclusive YYYY-MM-DD strings starting from startDate.
  */
@@ -87,9 +102,13 @@ export async function GET(request: Request) {
 
       const photoPaths = Array.from(
         new Set(
-          Object.values(metaMap)
-            .map((m) => m.photoPath)
-            .filter((p): p is string => typeof p === 'string' && isSafeProofPath(p))
+          Object.values(metaMap).flatMap((m) => {
+            const all = [
+              ...(Array.isArray(m.photoPaths) ? m.photoPaths : []),
+              ...(m.photoPath ? [m.photoPath] : []),
+            ];
+            return all.filter((p): p is string => typeof p === 'string' && isSafeProofPath(p));
+          })
         )
       );
 
@@ -97,11 +116,20 @@ export async function GET(request: Request) {
 
       const enriched = tasks.map((task) => {
         const meta = metaMap[String(task.id)];
-        const photoPath = meta?.photoPath ?? null;
+        const paths = Array.from(
+          new Set([
+            ...(Array.isArray(meta?.photoPaths) ? meta.photoPaths : []),
+            ...(meta?.photoPath ? [meta.photoPath] : []),
+          ].filter((p): p is string => typeof p === 'string' && isSafeProofPath(p)))
+        );
+        const primaryPath = paths[0] ?? null;
+        const urls = paths.map((p) => signedUrls[p]).filter(Boolean);
         return {
           ...task,
-          photo_path: photoPath,
-          photo_url: photoPath ? signedUrls[photoPath] ?? null : null,
+          photo_path: primaryPath,
+          photo_url: primaryPath ? signedUrls[primaryPath] ?? null : null,
+          photo_paths: paths.length > 0 ? paths : null,
+          photo_urls: urls.length > 0 ? urls : null,
           assigned_by: meta?.assignedBy ?? null,
           assigned_by_name: meta?.assignedByName ?? null,
         };
@@ -151,6 +179,11 @@ export async function GET(request: Request) {
       if (meta.photoPath && isSafeProofPath(meta.photoPath)) {
         allPhotoPaths.add(meta.photoPath);
       }
+      if (Array.isArray(meta.photoPaths)) {
+        for (const p of meta.photoPaths) {
+          if (isSafeProofPath(p)) allPhotoPaths.add(p);
+        }
+      }
     }
     for (const s of submissions) {
       if (s.photo_path && isSafeProofPath(s.photo_path)) {
@@ -160,6 +193,11 @@ export async function GET(request: Request) {
         for (const item of s.task_status) {
           if (item.photo_path && isSafeProofPath(item.photo_path)) {
             allPhotoPaths.add(item.photo_path);
+          }
+          if (Array.isArray(item.photo_paths)) {
+            for (const p of item.photo_paths) {
+              if (isSafeProofPath(p)) allPhotoPaths.add(p);
+            }
           }
         }
       }
@@ -173,11 +211,20 @@ export async function GET(request: Request) {
     const todayDate = getTodayIST();
     const enrichedWithProgress = tasks.map((task) => {
       const meta = metaMap[String(task.id)];
-      const photoPath = meta?.photoPath ?? null;
+      const paths = Array.from(
+        new Set([
+          ...(Array.isArray(meta?.photoPaths) ? meta.photoPaths : []),
+          ...(meta?.photoPath ? [meta.photoPath] : []),
+        ].filter((p): p is string => typeof p === 'string' && isSafeProofPath(p)))
+      );
+      const primaryPath = paths[0] ?? null;
+      const urls = paths.map((p) => signedUrls[p]).filter(Boolean);
       const baseTask = {
         ...task,
-        photo_path: photoPath,
-        photo_url: photoPath ? signedUrls[photoPath] ?? null : null,
+        photo_path: primaryPath,
+        photo_url: primaryPath ? signedUrls[primaryPath] ?? null : null,
+        photo_paths: paths.length > 0 ? paths : null,
+        photo_urls: urls.length > 0 ? urls : null,
         assigned_by: meta?.assignedBy ?? null,
         assigned_by_name: meta?.assignedByName ?? null,
       };
@@ -239,6 +286,16 @@ export async function POST(request: Request) {
       typeof body.photoPath === 'string' && body.photoPath.trim() !== ''
         ? body.photoPath.trim()
         : null;
+    const rawPhotoPathsInput = Array.isArray(body.photoPaths)
+      ? body.photoPaths
+          .filter((p: unknown): p is string => typeof p === 'string' && p.trim() !== '')
+          .map((p: string) => p.trim())
+          .slice(0, 10)
+      : [];
+    const normalizedPhotoPaths = Array.from(
+      new Set([...(rawPhotoPath ? [rawPhotoPath] : []), ...rawPhotoPathsInput])
+    );
+    const primaryPhotoPath = normalizedPhotoPaths[0] ?? null;
 
     // Optional batch import (CSV rows for admins, OR giver-validated summarized batch for any user)
     if (Array.isArray(body.tasks)) {
@@ -261,7 +318,7 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      if (rawPhotoPath && !isSafeProofPath(rawPhotoPath)) {
+      if (normalizedPhotoPaths.some((p) => !isSafeProofPath(p))) {
         return NextResponse.json({ error: 'Invalid photo storage path.' }, { status: 400 });
       }
 
@@ -318,24 +375,27 @@ export async function POST(request: Request) {
         supabaseAdmin,
         insertedAll.map((r) => r.id),
         {
-          photoPath: rawPhotoPath,
+          photoPath: primaryPhotoPath,
+          photoPaths: normalizedPhotoPaths.length > 0 ? normalizedPhotoPaths : null,
           assignedBy: user.id,
           assignedByName: assignerName,
         }
       );
 
-      let signedUrl: string | null = null;
-      if (rawPhotoPath) {
-        const { data: signedData } = await supabaseAdmin.storage
-          .from(PROOFS_BUCKET)
-          .createSignedUrl(rawPhotoPath, 3600);
-        signedUrl = signedData?.signedUrl ?? null;
-      }
+      const batchSignedUrls = await signPhotoPathList(supabaseAdmin, normalizedPhotoPaths);
+      const primarySignedUrl = primaryPhotoPath
+        ? batchSignedUrls[primaryPhotoPath] ?? null
+        : null;
+      const batchUrlList = normalizedPhotoPaths
+        .map((p) => batchSignedUrls[p])
+        .filter(Boolean);
 
       const enrichedBatch = insertedAll.map((t) => ({
         ...t,
-        photo_path: rawPhotoPath,
-        photo_url: signedUrl,
+        photo_path: primaryPhotoPath,
+        photo_url: primarySignedUrl,
+        photo_paths: normalizedPhotoPaths.length > 0 ? normalizedPhotoPaths : null,
+        photo_urls: batchUrlList.length > 0 ? batchUrlList : null,
         assigned_by: user.id,
         assigned_by_name: assignerName,
       }));
@@ -352,7 +412,7 @@ export async function POST(request: Request) {
     if (!isValidIsoDate(date)) {
       return NextResponse.json({ error: 'Valid YYYY-MM-DD task date is required.' }, { status: 400 });
     }
-    if (rawPhotoPath && !isSafeProofPath(rawPhotoPath)) {
+    if (normalizedPhotoPaths.some((p) => !isSafeProofPath(p))) {
       return NextResponse.json({ error: 'Invalid photo storage path.' }, { status: 400 });
     }
 
@@ -393,24 +453,25 @@ export async function POST(request: Request) {
       supabaseAdmin,
       created.map((t) => t.id),
       {
-        photoPath: rawPhotoPath,
+        photoPath: primaryPhotoPath,
+        photoPaths: normalizedPhotoPaths.length > 0 ? normalizedPhotoPaths : null,
         assignedBy: user.id,
         assignedByName: assignerName,
       }
     );
 
-    let signedUrl: string | null = null;
-    if (rawPhotoPath) {
-      const { data: signedData } = await supabaseAdmin.storage
-        .from(PROOFS_BUCKET)
-        .createSignedUrl(rawPhotoPath, 3600);
-      signedUrl = signedData?.signedUrl ?? null;
-    }
+    const createdSignedUrls = await signPhotoPathList(supabaseAdmin, normalizedPhotoPaths);
+    const signedUrl = primaryPhotoPath ? createdSignedUrls[primaryPhotoPath] ?? null : null;
+    const createdUrlList = normalizedPhotoPaths
+      .map((p) => createdSignedUrls[p])
+      .filter(Boolean);
 
     const enriched = created.map((t) => ({
       ...t,
-      photo_path: rawPhotoPath,
+      photo_path: primaryPhotoPath,
       photo_url: signedUrl,
+      photo_paths: normalizedPhotoPaths.length > 0 ? normalizedPhotoPaths : null,
+      photo_urls: createdUrlList.length > 0 ? createdUrlList : null,
       assigned_by: user.id,
       assigned_by_name: assignerName,
     }));

@@ -10,7 +10,11 @@ import React, {
 } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { supabase, fetchProfileByUserId } from '@/lib/supabase';
+import {
+  supabase,
+  fetchProfileByUserId,
+  validateLoginInput,
+} from '@/lib/supabase';
 import { useAuth } from '@/context/auth-context';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { SecuredLine } from '@/components/ui/secured-line';
@@ -85,9 +89,22 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [mfaChallenge, setMfaChallenge] = useState<{
+    factorId: string;
+    userId: string;
+  } | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
 
   const emailInputRef = useRef<HTMLInputElement>(null);
   const hasNavigatedRef = useRef(false);
+  const submittingRef = useRef(false);
+
+  // Warm post-login route bundles while the user enters credentials
+  useEffect(() => {
+    if (user) return;
+    router.prefetch('/today');
+    router.prefetch('/admin');
+  }, [user, router]);
 
   // Focus email when settled or timer completes at 4.5s
   useEffect(() => {
@@ -122,7 +139,7 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
       return;
     }
 
-    if (hasNavigatedRef.current) return;
+    if (hasNavigatedRef.current || mfaChallenge) return;
 
     if (isPasswordRecovery) {
       hasNavigatedRef.current = true;
@@ -148,7 +165,7 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
         router.replace('/today');
       }
     }
-  }, [authLoading, user, profile, isPasswordRecovery, router]);
+  }, [authLoading, user, profile, isPasswordRecovery, mfaChallenge, router]);
 
   // Handle Skip Trigger (shows login card immediately)
   const handleSkip = useCallback((reason?: string) => {
@@ -197,9 +214,18 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
   // Form submit handler
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submittingRef.current) return;
 
-    const cleanEmail = email.trim().toLowerCase();
+    const { email: cleanEmail, error: validationError } = validateLoginInput(
+      email,
+      password
+    );
+    if (validationError) {
+      setErrorMsg(validationError);
+      return;
+    }
+
+    submittingRef.current = true;
     setErrorMsg(null);
     setSubmitting(true);
 
@@ -218,11 +244,33 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
         } else {
           setErrorMsg(error.message);
         }
+        submittingRef.current = false;
         setSubmitting(false);
         return;
       }
 
       if (data.user) {
+        // If user has a verified TOTP factor, require 6-digit MFA code before entering
+        if (typeof supabase.auth.mfa?.getAuthenticatorAssuranceLevel === 'function') {
+          const aalRes = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+          if (
+            aalRes.data?.nextLevel === 'aal2' &&
+            aalRes.data?.currentLevel !== 'aal2'
+          ) {
+            const factorsRes = await supabase.auth.mfa.listFactors();
+            const verifiedFactor = (factorsRes.data?.totp || []).find(
+              (f) => f.status === 'verified'
+            );
+            if (verifiedFactor) {
+              setMfaChallenge({ factorId: verifiedFactor.id, userId: data.user.id });
+              setMfaCode('');
+              submittingRef.current = false;
+              setSubmitting(false);
+              return;
+            }
+          }
+        }
+
         const { profile: userProfile, error: profileErr } =
           await fetchProfileByUserId(data.user.id);
 
@@ -234,6 +282,7 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
           router.replace(destination);
         }
       } else {
+        submittingRef.current = false;
         setSubmitting(false);
       }
     } catch (err: unknown) {
@@ -245,6 +294,52 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
           ? 'Unable to reach the authentication server. Please check your connection and try again.'
           : rawMessage
       );
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const handleMfaSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!mfaChallenge || submittingRef.current) return;
+    const code = mfaCode.trim();
+    if (code.length !== 6) {
+      setErrorMsg('Please enter the 6-digit code from your authenticator app.');
+      return;
+    }
+
+    submittingRef.current = true;
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      const challenge = await supabase.auth.mfa.challenge({
+        factorId: mfaChallenge.factorId,
+      });
+      if (challenge.error || !challenge.data) {
+        throw challenge.error || new Error('Could not create verification challenge.');
+      }
+      const verify = await supabase.auth.mfa.verify({
+        factorId: mfaChallenge.factorId,
+        challengeId: challenge.data.id,
+        code,
+      });
+      if (verify.error) throw verify.error;
+
+      const userId = mfaChallenge.userId;
+      setMfaChallenge(null);
+      const { profile: userProfile, error: profileErr } =
+        await fetchProfileByUserId(userId);
+      const destination =
+        !profileErr && userProfile?.role === 'admin' ? '/admin' : '/today';
+      if (!hasNavigatedRef.current) {
+        hasNavigatedRef.current = true;
+        router.replace(destination);
+      }
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Invalid verification code.'
+      );
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -471,7 +566,51 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
             </p>
           </div>
 
-          {/* Form */}
+          {/* Form or 2FA Challenge */}
+          {mfaChallenge ? (
+            <form onSubmit={handleMfaSubmit} className="space-y-4">
+              {errorMsg && (
+                <p className="text-xs text-[var(--tt-accent)] flex items-center gap-1.5 p-2 rounded-lg bg-[#FF3B30]/10 border border-[#FF3B30]/30">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--tt-accent)]" />
+                  <span>{errorMsg}</span>
+                </p>
+              )}
+              <p className="text-xs text-[var(--tt-text-muted)]">
+                Enter the 6-digit verification code from your authenticator app to finish signing in.
+              </p>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                autoFocus
+                required
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, ''))}
+                placeholder="000000"
+                aria-label="Two-factor authentication code"
+                className="block w-full min-h-[44px] rounded-xl border border-[var(--tt-border-auth)] bg-[var(--tt-surface)] px-3.5 py-2.5 text-center font-mono text-base tracking-[0.35em] text-[var(--tt-text-strong)] focus:border-[var(--tt-accent)] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full min-h-[44px] rounded-full bg-[var(--tt-cta-bg)] text-[var(--tt-cta-text)] text-xs font-semibold hover:bg-[var(--tt-cta-hover)] disabled:opacity-60 transition-all cursor-pointer"
+              >
+                {submitting ? 'Verifying...' : 'Verify & continue'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMfaChallenge(null);
+                  setMfaCode('');
+                  setErrorMsg(null);
+                  void supabase.auth.signOut({ scope: 'local' });
+                }}
+                className="w-full text-center text-[11px] text-[var(--tt-text-muted)] hover:text-[var(--tt-text-strong)] underline cursor-pointer"
+              >
+                Back to sign in
+              </button>
+            </form>
+          ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             {errorMsg && (
               <p className="text-xs text-[var(--tt-accent)] flex items-center gap-1.5 p-2 rounded-lg bg-[#FF3B30]/10 border border-[#FF3B30]/30">
@@ -624,6 +763,7 @@ export function IntroExperience({ mode = 'intro' }: IntroExperienceProps) {
               </button>
             </div>
           </form>
+          )}
         </div>
       </div>
     </div>

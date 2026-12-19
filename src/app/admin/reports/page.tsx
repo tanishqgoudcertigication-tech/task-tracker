@@ -10,13 +10,19 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ProgressBar } from '@/components/ui/progress-bar';
 import { supabase, Profile, Task, Submission } from '@/lib/supabase';
-import { getCachedValue, setCachedValue } from '@/lib/client-cache';
+import {
+  coalesceRequest,
+  getCachedValue,
+  isCacheFresh,
+  setCachedValue,
+} from '@/lib/client-cache';
 import {
   getTodayIST,
   formatMonthYear,
   getMonthDays,
   getDaysElapsed,
 } from '@/lib/date';
+import { buildCsvDocument, saveCsvExport } from '@/lib/desktop';
 
 interface TeammateStats {
   teammate: Profile;
@@ -61,6 +67,10 @@ function ReportsContent() {
   const [submissions, setSubmissions] = useState<Submission[]>(() => initialReportsCache?.submissions ?? []);
   const [loading, setLoading] = useState(() => !initialReportsCache);
   const [error, setError] = useState<string | null>(null);
+  const [exportStatus, setExportStatus] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   // Fetch profiles, tasks, and submissions in parallel with instant cache hydration
   useEffect(() => {
@@ -68,33 +78,52 @@ function ReportsContent() {
     const cacheKey = 'reports:all';
 
     async function loadData() {
+      if (isCacheFresh(cacheKey, 20_000)) {
+        const fresh = getCachedValue<{
+          teammates: Profile[];
+          tasks: Task[];
+          submissions: Submission[];
+        }>(cacheKey);
+        if (fresh) {
+          if (!ignore) {
+            setTeammates(fresh.teammates);
+            setTasks(fresh.tasks);
+            setSubmissions(fresh.submissions);
+            setLoading(false);
+          }
+          return;
+        }
+      }
+
       try {
-        const [profilesRes, tasksRes, subsRes] = await Promise.all([
-          supabase
-            .from('profiles')
-            .select('id, name, email, role')
-            .eq('role', 'teammate')
-            .order('name', { ascending: true }),
-          supabase
-            .from('tasks')
-            .select('id, date, title, assigned_to')
-            .order('date', { ascending: true }),
-          supabase
-            .from('submissions')
-            .select('id, user_id, date, status, task_status'),
-        ]);
+        const nextData = await coalesceRequest(cacheKey, async () => {
+          const [profilesRes, tasksRes, subsRes] = await Promise.all([
+            supabase
+              .from('profiles')
+              .select('id, name, email, role')
+              .eq('role', 'teammate')
+              .order('name', { ascending: true }),
+            supabase
+              .from('tasks')
+              .select('id, date, title, assigned_to')
+              .order('date', { ascending: true }),
+            supabase
+              .from('submissions')
+              .select('id, user_id, date, status, task_status'),
+          ]);
 
-        if (profilesRes.error) throw profilesRes.error;
-        if (tasksRes.error) throw tasksRes.error;
-        if (subsRes.error) throw subsRes.error;
+          if (profilesRes.error) throw profilesRes.error;
+          if (tasksRes.error) throw tasksRes.error;
+          if (subsRes.error) throw subsRes.error;
 
-        const nextData = {
-          teammates: profilesRes.data || [],
-          tasks: tasksRes.data || [],
-          submissions: subsRes.data || [],
-        };
-
-        setCachedValue(cacheKey, nextData);
+          const data = {
+            teammates: profilesRes.data || [],
+            tasks: tasksRes.data || [],
+            submissions: subsRes.data || [],
+          };
+          setCachedValue(cacheKey, data);
+          return data;
+        });
 
         if (!ignore) {
           setTeammates(nextData.teammates);
@@ -320,6 +349,44 @@ function ReportsContent() {
     }
   };
 
+  const handleExportCsv = async () => {
+    setExportStatus(null);
+    const headers = [
+      'Teammate',
+      'Email',
+      'Completion %',
+      'Overall Approved Days',
+      'Days Elapsed',
+      'Current Streak',
+      'Month Approved',
+      'Month Pending',
+      'Month Rejected',
+      'Month Missed',
+      'Month Tasks Not Done',
+    ];
+    const rows = leaderboard.map((row) => [
+      row.teammate.name || row.teammate.email || 'Teammate',
+      row.teammate.email || '',
+      row.completionPercent,
+      row.overallApproved,
+      row.totalDaysElapsed,
+      row.streak,
+      row.monthApproved,
+      row.monthPending,
+      row.monthRejected,
+      row.monthMissed,
+      row.monthTasksNotDone,
+    ]);
+    const csv = buildCsvDocument(headers, rows);
+    const monthTag = `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
+    const result = await saveCsvExport(`task-tracker-report-${monthTag}.csv`, csv);
+    if (result.saved) {
+      setExportStatus({ type: 'success', message: 'Report exported to CSV.' });
+    } else if (result.error) {
+      setExportStatus({ type: 'error', message: result.error });
+    }
+  };
+
   return (
     <DashboardShell
       searchPlaceholder="Filter leaderboard by teammate..."
@@ -339,33 +406,49 @@ function ReportsContent() {
             </h1>
           </div>
 
-          {/* Month Selector with rounded pill container */}
-          <div className="flex items-center gap-3 self-start sm:self-auto bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] p-1.5 rounded-full">
+          {/* Actions: Export CSV + Month Selector */}
+          <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
             <Button
-              variant="icon"
+              variant="secondary"
               size="sm"
-              onClick={handlePrevMonth}
-              aria-label="Previous Month"
+              disabled={loading || leaderboard.length === 0}
+              onClick={() => void handleExportCsv()}
             >
-              <svg className="w-3.5 h-3.5 transition-transform group-hover:-translate-x-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M15.75 19.5L8.25 12l7.5-7.5" />
-              </svg>
+              Export CSV
             </Button>
-            <span className="text-xs font-semibold text-[var(--tt-text)] min-w-[120px] text-center">
-              {formatMonthYear(currentYear, currentMonth - 1)}
-            </span>
-            <Button
-              variant="icon"
-              size="sm"
-              onClick={handleNextMonth}
-              aria-label="Next Month"
-            >
-              <svg className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
-              </svg>
-            </Button>
+
+            {/* Month Selector with rounded pill container */}
+            <div className="flex items-center gap-3 bg-[var(--tt-surface)] border border-[var(--tt-border-subtle)] p-1.5 rounded-full">
+              <Button
+                variant="icon"
+                size="sm"
+                onClick={handlePrevMonth}
+                aria-label="Previous Month"
+              >
+                <svg className="w-3.5 h-3.5 transition-transform group-hover:-translate-x-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M15.75 19.5L8.25 12l7.5-7.5" />
+                </svg>
+              </Button>
+              <span className="text-xs font-semibold text-[var(--tt-text)] min-w-[120px] text-center">
+                {formatMonthYear(currentYear, currentMonth - 1)}
+              </span>
+              <Button
+                variant="icon"
+                size="sm"
+                onClick={handleNextMonth}
+                aria-label="Next Month"
+              >
+                <svg className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
+                </svg>
+              </Button>
+            </div>
           </div>
         </div>
+
+        {exportStatus && (
+          <Toast type={exportStatus.type} message={exportStatus.message} />
+        )}
 
         {loading ? (
           <div className="space-y-6">

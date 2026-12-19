@@ -10,10 +10,17 @@ import { Toast } from '@/components/ui/toast';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PhotoLightbox } from '@/components/ui/photo-lightbox';
+import { AttachmentThumb } from '@/components/ui/attachment-thumb';
 import { TaskProgressPill } from '@/components/ui/task-progress-pill';
 import { useAuth } from '@/context/auth-context';
-import { supabase, Profile } from '@/lib/supabase';
-import { getCachedValue, setCachedValue } from '@/lib/client-cache';
+import { type Profile } from '@/lib/supabase';
+import {
+  coalesceRequest,
+  getCachedValue,
+  isCacheFresh,
+  setCachedValue,
+} from '@/lib/client-cache';
+import { fetchTeamUsersCached, getAccessTokenCoalesced } from '@/lib/api-client';
 import { formatMonthYear, getMonthDays, getTodayIST } from '@/lib/date';
 import {
   summarizeTaskProgress,
@@ -63,6 +70,7 @@ function TaskProgressContent() {
     title: string;
     subtitle?: string | null;
     url: string | null;
+    urls?: string[] | null;
   } | null>(null);
 
   const daysInMonth = useMemo(
@@ -83,41 +91,43 @@ function TaskProgressContent() {
       if (cached) {
         setTasks(cached);
         setLoading(false);
+        if (isCacheFresh(tasksKey, 20_000)) {
+          const cachedUsers = await fetchTeamUsersCached();
+          if (!ignore && cachedUsers.length > 0) setMembers(cachedUsers);
+          return;
+        }
       }
 
       try {
-        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        const token = await getAccessTokenCoalesced();
         if (!token) {
           if (!ignore) setLoading(false);
           return;
         }
 
-        const [tasksRes, usersRes] = await Promise.all([
-          fetch(
-            `/api/tasks?startDate=${encodeURIComponent(firstDayOfMonth)}&endDate=${encodeURIComponent(
-              lastDayOfMonth
-            )}&includeProgress=1`,
-            { headers: { Authorization: `Bearer ${token}` } }
-          ),
-          fetch('/api/users', { headers: { Authorization: `Bearer ${token}` } }),
+        const [loadedTasks, loadedUsers] = await Promise.all([
+          coalesceRequest(tasksKey, async () => {
+            const tasksRes = await fetch(
+              `/api/tasks?startDate=${encodeURIComponent(firstDayOfMonth)}&endDate=${encodeURIComponent(
+                lastDayOfMonth
+              )}&includeProgress=1`,
+              { headers: { Authorization: `Bearer ${token}` } }
+            );
+            const tasksJson = await tasksRes.json().catch(() => ({}));
+            if (!tasksRes.ok) {
+              throw new Error(tasksJson.error || 'Failed to load task progress.');
+            }
+            const parsed = Array.isArray(tasksJson.tasks)
+              ? (tasksJson.tasks as TaskWithProgress[])
+              : [];
+            setCachedValue(tasksKey, parsed);
+            return parsed;
+          }),
+          fetchTeamUsersCached(token),
         ]);
 
-        const tasksJson = await tasksRes.json().catch(() => ({}));
-        if (!tasksRes.ok) {
-          throw new Error(tasksJson.error || 'Failed to load task progress.');
-        }
-
-        const loadedTasks = Array.isArray(tasksJson.tasks)
-          ? (tasksJson.tasks as TaskWithProgress[])
-          : [];
-        setCachedValue(tasksKey, loadedTasks);
-
-        if (usersRes.ok) {
-          const usersJson = await usersRes.json().catch(() => ({}));
-          if (Array.isArray(usersJson.users)) {
-            setCachedValue('shared:users', usersJson.users, 60_000);
-            if (!ignore) setMembers(usersJson.users);
-          }
+        if (!ignore && loadedUsers.length > 0) {
+          setMembers(loadedUsers);
         }
 
         if (!ignore) {
@@ -434,23 +444,25 @@ function TaskProgressContent() {
                             type="button"
                             onClick={() =>
                               setLightboxPhoto({
-                                title: `${task.title} — Reference Photo`,
+                                title: `${task.title} — Reference File${task.photo_urls && task.photo_urls.length > 1 ? 's' : ''}`,
                                 subtitle: task.date,
                                 url: task.photo_url ?? null,
+                                urls: task.photo_urls ?? (task.photo_url ? [task.photo_url] : null),
                               })
                             }
                             className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-[var(--tt-border)] bg-[var(--tt-card)] hover:border-[var(--tt-accent)] cursor-pointer"
                           >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
+                            <AttachmentThumb
                               src={task.photo_url}
-                              alt={`Assigned photo for ${task.title}`}
-                              width={24}
-                              height={24}
-                              loading="lazy"
+                              alt={`Assigned file for ${task.title}`}
+                              size={24}
                               className="w-6 h-6 rounded object-cover"
                             />
-                            <span className="text-[11px] text-[var(--tt-text)]">Assigned</span>
+                            <span className="text-[11px] text-[var(--tt-text)]">
+                              {task.photo_urls && task.photo_urls.length > 1
+                                ? `Assigned (${task.photo_urls.length})`
+                                : 'Assigned'}
+                            </span>
                           </button>
                         )}
 
@@ -459,20 +471,17 @@ function TaskProgressContent() {
                             type="button"
                             onClick={() =>
                               setLightboxPhoto({
-                                title: `${task.title} — Completion Photo`,
+                                title: `${task.title} — Completion Proof`,
                                 subtitle: task.date,
                                 url: task.completion_photo_url ?? null,
                               })
                             }
                             className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-[#34C759]/40 bg-[var(--tt-card)] hover:border-[#34C759] cursor-pointer"
                           >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
+                            <AttachmentThumb
                               src={task.completion_photo_url}
-                              alt={`Completion photo for ${task.title}`}
-                              width={24}
-                              height={24}
-                              loading="lazy"
+                              alt={`Completion proof for ${task.title}`}
+                              size={24}
                               className="w-6 h-6 rounded object-cover"
                             />
                             <span className="text-[11px] text-[var(--tt-green)]">Completed</span>
@@ -568,9 +577,10 @@ function TaskProgressContent() {
       <PhotoLightbox
         open={Boolean(lightboxPhoto)}
         onClose={() => setLightboxPhoto(null)}
-        title={lightboxPhoto?.title || 'Task Photo'}
+        title={lightboxPhoto?.title || 'Task Attachment'}
         subtitle={lightboxPhoto?.subtitle}
         imageUrl={lightboxPhoto?.url ?? null}
+        imageUrls={lightboxPhoto?.urls}
       />
     </DashboardShell>
   );

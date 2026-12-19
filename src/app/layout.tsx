@@ -4,6 +4,7 @@ import './globals.css';
 import { AuthProvider } from '@/context/auth-context';
 import { ChatProvider } from '@/context/chat-context';
 import { ThemeProvider } from '@/context/theme-context';
+import { DesktopBridge } from '@/components/desktop/desktop-bridge';
 import { buildStructuredDataJsonLd, getSiteUrl, SEO_CONFIG } from '@/lib/seo';
 
 const cormorant = Cormorant_Garamond({
@@ -105,7 +106,10 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col font-sans">
         <ThemeProvider>
           <AuthProvider>
-            <ChatProvider>{children}</ChatProvider>
+            <ChatProvider>
+              <DesktopBridge />
+              {children}
+            </ChatProvider>
           </AuthProvider>
         </ThemeProvider>
       </body>

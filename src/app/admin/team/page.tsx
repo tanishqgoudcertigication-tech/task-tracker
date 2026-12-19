@@ -11,7 +11,14 @@ import { Toast } from '@/components/ui/toast';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/empty-state';
 import { supabase, Profile } from '@/lib/supabase';
-import { getCachedValue, setCachedValue, invalidateCachePrefixes } from '@/lib/client-cache';
+import {
+  coalesceRequest,
+  getCachedValue,
+  isCacheFresh,
+  setCachedValue,
+  invalidateCachePrefixes,
+} from '@/lib/client-cache';
+import { getAccessTokenCoalesced } from '@/lib/api-client';
 
 interface TeammateItem extends Profile {
   password?: string | null;
@@ -61,25 +68,42 @@ function TeamManagementContent() {
     const cacheKey = 'team:teammates';
 
     async function loadTeammates() {
+      if (refreshKey === 0 && isCacheFresh(cacheKey, 20_000)) {
+        const fresh = getCachedValue<TeammateItem[]>(cacheKey);
+        if (fresh) {
+          if (!ignore) {
+            setTeammates(fresh);
+            setFetchError(null);
+            setLoading(false);
+          }
+          return;
+        }
+      }
+
       try {
-        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        const token = await getAccessTokenCoalesced();
         if (token) {
-          const res = await fetch('/api/admin/teammates', {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          });
-          if (res.ok) {
+          const loaded = await coalesceRequest(cacheKey, async () => {
+            const res = await fetch('/api/admin/teammates', {
+              headers: {
+                Authorization: `Bearer ${token}`,
+              },
+            });
+            if (!res.ok) return null;
             const json = await res.json();
             if (Array.isArray(json.teammates)) {
               setCachedValue(cacheKey, json.teammates);
-              if (!ignore) {
-                setTeammates(json.teammates);
-                setFetchError(null);
-                setLoading(false);
-              }
-              return;
+              return json.teammates as TeammateItem[];
             }
+            return null;
+          });
+          if (loaded) {
+            if (!ignore) {
+              setTeammates(loaded);
+              setFetchError(null);
+              setLoading(false);
+            }
+            return;
           }
         }
 

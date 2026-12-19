@@ -3,13 +3,66 @@ import { getSupabaseAdmin, verifyAuthenticatedUser } from '@/lib/supabase-admin'
 import {
   canAccessChannel,
   getDmChannelId,
+  isValidChatAttachmentPath,
+  MAX_CHAT_ATTACHMENTS,
   parseDmParticipants,
   sanitizeChatText,
   TEAM_CHANNEL_ID,
+  type ChatAttachment,
   type ChatMessage,
 } from '@/lib/chat';
-import { listChannelMessages, saveChatMessage } from '@/lib/chat-server';
+import {
+  listChannelMessages,
+  saveChatMessage,
+} from '@/lib/chat-server';
 import { consumeRateLimit, generateSecureId } from '@/lib/security';
+
+const PROOFS_BUCKET = 'proofs';
+
+async function attachSignedUrls(
+  supabaseAdmin: ReturnType<typeof getSupabaseAdmin>,
+  messages: ChatMessage[]
+): Promise<ChatMessage[]> {
+  const paths = new Set<string>();
+  for (const m of messages) {
+    if (!Array.isArray(m.attachments)) continue;
+    for (const att of m.attachments) {
+      if (att?.path && isValidChatAttachmentPath(att.path)) {
+        paths.add(att.path);
+      }
+    }
+  }
+  if (paths.size === 0) return messages;
+
+  const urlMap = new Map<string, string>();
+  const storageApi = supabaseAdmin.storage.from(PROOFS_BUCKET) as {
+    createSignedUrls?: (
+      paths: string[],
+      expiresIn: number
+    ) => Promise<{ data?: Array<{ path?: string | null; signedUrl?: string | null }> | null }>;
+  };
+
+  if (typeof storageApi.createSignedUrls === 'function') {
+    const res = await storageApi.createSignedUrls(Array.from(paths), 3600).catch(() => null);
+    for (const entry of res?.data || []) {
+      if (entry?.path && entry?.signedUrl) {
+        urlMap.set(entry.path, entry.signedUrl);
+      }
+    }
+  }
+
+  return messages.map((m) =>
+    Array.isArray(m.attachments) && m.attachments.length > 0
+      ? {
+          ...m,
+          attachments: m.attachments.map((att) => ({
+            ...att,
+            url: urlMap.get(att.path) ?? att.url ?? null,
+          })),
+        }
+      : m
+  );
+}
 
 /**
  * Loads messages for an authorized Team/DM channel or returns latest thread previews.
@@ -63,7 +116,10 @@ export async function GET(request: Request) {
 
     const limitParam = parseInt(url.searchParams.get('limit') || '80', 10);
     const limit = Number.isFinite(limitParam) ? Math.min(Math.max(1, limitParam), 200) : 80;
-    const messages = await listChannelMessages(supabaseAdmin, channelId, limit);
+    const messages = await attachSignedUrls(
+      supabaseAdmin,
+      await listChannelMessages(supabaseAdmin, channelId, limit)
+    );
 
     return NextResponse.json({ channelId, messages });
   } catch (err: unknown) {
@@ -107,8 +163,37 @@ export async function POST(request: Request) {
       );
     }
 
+    const rawAttachments = Array.isArray(body.attachments)
+      ? body.attachments.slice(0, MAX_CHAT_ATTACHMENTS)
+      : [];
+    const attachments: ChatAttachment[] = [];
+    for (const item of rawAttachments) {
+      if (!item || typeof item !== 'object') continue;
+      const att = item as Partial<ChatAttachment>;
+      if (
+        typeof att.path !== 'string' ||
+        !isValidChatAttachmentPath(att.path, user.id)
+      ) {
+        return NextResponse.json(
+          { error: 'Invalid or unauthorized chat attachment path.' },
+          { status: 400 }
+        );
+      }
+      attachments.push({
+        path: att.path,
+        name:
+          typeof att.name === 'string' && att.name.trim()
+            ? att.name.trim().slice(0, 120)
+            : 'attachment',
+        mimeType:
+          typeof att.mimeType === 'string' && att.mimeType.trim()
+            ? att.mimeType.trim().slice(0, 80)
+            : 'application/octet-stream',
+      });
+    }
+
     const text = sanitizeChatText(typeof body.text === 'string' ? body.text : '');
-    if (!text) {
+    if (!text && attachments.length === 0) {
       return NextResponse.json({ error: 'Message text cannot be empty.' }, { status: 400 });
     }
 
@@ -150,6 +235,7 @@ export async function POST(request: Request) {
             : null,
       recipientId,
       text,
+      ...(attachments.length > 0 ? { attachments } : {}),
       createdAt: new Date(nowMs).toISOString(),
       createdAtMs: nowMs,
     };
@@ -162,7 +248,8 @@ export async function POST(request: Request) {
       );
     }
 
-    return NextResponse.json({ message }, { status: 201 });
+    const [hydrated] = await attachSignedUrls(supabaseAdmin, [message]);
+    return NextResponse.json({ message: hydrated }, { status: 201 });
   } catch (err: unknown) {
     console.error('Unexpected error sending chat message:', err);
     const message = err instanceof Error ? err.message : 'Internal server error';
