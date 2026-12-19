@@ -356,7 +356,7 @@ function TaskProgressContent() {
                   </svg>
                 </button>
                 <span className="text-xs font-medium text-[var(--tt-text-strong)] min-w-[110px] text-center">
-                  {formatMonthYear(currentYear, currentMonth)}
+                  {formatMonthYear(currentYear, currentMonth - 1)}
                 </span>
                 <button
                   type="button"
@@ -396,7 +396,7 @@ function TaskProgressContent() {
           ) : filteredTasks.length === 0 ? (
             <EmptyState
               title="No matching tasks"
-              description={`No tasks found for your selected filters in ${formatMonthYear(currentYear, currentMonth)}.`}
+              description={`No tasks found for your selected filters in ${formatMonthYear(currentYear, currentMonth - 1)}.`}
             />
           ) : (
             <ul className="space-y-3">

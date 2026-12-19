@@ -1270,7 +1270,7 @@ export function TaskAssignmentWorkspace({
                 Assigned Tasks
               </h2>
               <p className="text-xs text-[var(--tt-text-muted)]">
-                {filteredTasks.length} tasks in {formatMonthYear(currentYear, currentMonth)}
+                {filteredTasks.length} {filteredTasks.length === 1 ? 'task' : 'tasks'} in {formatMonthYear(currentYear, currentMonth - 1)}
               </p>
             </div>
 
@@ -1287,7 +1287,7 @@ export function TaskAssignmentWorkspace({
                   </svg>
                 </button>
                 <span className="text-xs font-medium text-[var(--tt-text-strong)] min-w-[110px] text-center">
-                  {formatMonthYear(currentYear, currentMonth)}
+                  {formatMonthYear(currentYear, currentMonth - 1)}
                 </span>
                 <button
                   type="button"
@@ -1334,8 +1334,8 @@ export function TaskAssignmentWorkspace({
               title="No tasks found"
               description={
                 searchQuery
-                  ? `No tasks match "${searchQuery}" in ${formatMonthYear(currentYear, currentMonth)}.`
-                  : `No tasks scheduled for ${formatMonthYear(currentYear, currentMonth)}.`
+                  ? `No tasks match "${searchQuery}" in ${formatMonthYear(currentYear, currentMonth - 1)}.`
+                  : `No tasks scheduled for ${formatMonthYear(currentYear, currentMonth - 1)}.`
               }
             />
           ) : (
@@ -1635,7 +1635,10 @@ export function TaskAssignmentWorkspace({
               <Button
                 variant="secondary"
                 disabled={deleting}
-                onClick={() => setTaskToDelete(null)}
+                onClick={() => {
+                  setTaskToDelete(null);
+                  setDeleteError(null);
+                }}
               >
                 Cancel
               </Button>

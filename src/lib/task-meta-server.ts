@@ -117,24 +117,32 @@ async function loadMetaDirectorySnapshot(
   }
 
   const runList = async (): Promise<MetaDirectorySnapshot | null> => {
-    const { data: entries, error: listError } = await supabaseAdmin.storage
-      .from(PROOFS_BUCKET)
-      .list(TASK_META_PREFIX, { limit: 1000 });
-
-    if (listError || !entries) {
-      return null;
-    }
-
     const singleFileIds = new Set<string>();
     const batchFiles: string[] = [];
+    const PAGE_SIZE = 1000;
+    let offset = 0;
 
-    for (const entry of entries) {
-      if (!entry.name.endsWith('.json')) continue;
-      if (entry.name.startsWith('batch-')) {
-        batchFiles.push(entry.name);
-      } else {
-        singleFileIds.add(entry.name.slice(0, -'.json'.length));
+    while (true) {
+      const { data: entries, error: listError } = await supabaseAdmin.storage
+        .from(PROOFS_BUCKET)
+        .list(TASK_META_PREFIX, { limit: PAGE_SIZE, offset });
+
+      if (listError || !entries) {
+        if (offset === 0) return null;
+        break;
       }
+
+      for (const entry of entries) {
+        if (!entry.name.endsWith('.json')) continue;
+        if (entry.name.startsWith('batch-')) {
+          batchFiles.push(entry.name);
+        } else {
+          singleFileIds.add(entry.name.slice(0, -'.json'.length));
+        }
+      }
+
+      if (entries.length < PAGE_SIZE) break;
+      offset += PAGE_SIZE;
     }
 
     const snapshot: MetaDirectorySnapshot = {
@@ -178,8 +186,8 @@ export async function readTaskMetadataMap(
     let allResolved = true;
     for (const tid of normalizedRequested) {
       const singleEntry = singleMetaByTaskId.get(tid);
-      if (singleEntry && now < singleEntry.expiresAt) {
-        if (singleEntry.meta) result[tid] = singleEntry.meta;
+      if (singleEntry && now < singleEntry.expiresAt && singleEntry.meta) {
+        result[tid] = singleEntry.meta;
         continue;
       }
       const batchEntry = batchMetaByTaskId.get(tid);

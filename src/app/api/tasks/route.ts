@@ -514,8 +514,16 @@ export async function DELETE(request: Request) {
     }
 
     const supabaseAdmin = getSupabaseAdmin();
-    const metaMap = await readTaskMetadataMap(supabaseAdmin, [taskId]);
-    const meta = metaMap[taskId];
+    let metaMap = await readTaskMetadataMap(supabaseAdmin, [taskId]);
+    let meta = metaMap[taskId];
+
+    // If not found in cache, refresh metadata once before rejecting creator deletion
+    if (!meta && profile?.role !== 'admin') {
+      const { invalidateTaskMetadataCache } = await import('@/lib/task-meta-server');
+      invalidateTaskMetadataCache();
+      metaMap = await readTaskMetadataMap(supabaseAdmin, [taskId]);
+      meta = metaMap[taskId];
+    }
 
     const isAdmin = profile?.role === 'admin';
     const isCreator = meta?.assignedBy === user.id;
