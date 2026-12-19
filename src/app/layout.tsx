@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { Cormorant_Garamond, Inter } from 'next/font/google';
 import './globals.css';
 import { AuthProvider } from '@/context/auth-context';
+import { SettingsProvider } from '@/context/settings-context';
 import { ChatProvider } from '@/context/chat-context';
 import { ThemeProvider } from '@/context/theme-context';
 import { DesktopBridge } from '@/components/desktop/desktop-bridge';
@@ -106,10 +107,12 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col font-sans">
         <ThemeProvider>
           <AuthProvider>
-            <ChatProvider>
-              <DesktopBridge />
-              {children}
-            </ChatProvider>
+            <SettingsProvider>
+              <ChatProvider>
+                <DesktopBridge />
+                {children}
+              </ChatProvider>
+            </SettingsProvider>
           </AuthProvider>
         </ThemeProvider>
       </body>

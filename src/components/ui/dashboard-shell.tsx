@@ -4,12 +4,14 @@ import React, { ReactNode, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/context/auth-context';
+import { useSettings } from '@/context/settings-context';
 import { NotificationBellDropdown } from '@/components/ui/notifications-dropdown';
 import { QuickChatHeaderButton, QuickChatDrawer } from '@/components/ui/quick-chat-widget';
 import { ThemeSelector, ThemeToggle } from '@/components/ui/theme-toggle';
 import { SecuredLine } from '@/components/ui/secured-line';
 import { DesktopSettingsSection } from '@/components/desktop/desktop-settings-section';
 import { SecurityMenuButton } from '@/components/security/mfa-settings-modal';
+import { ProfileOnboardingCard } from '@/components/settings/profile-onboarding-card';
 
 interface DashboardShellProps {
   children: ReactNode;
@@ -49,6 +51,7 @@ export function DashboardShell({
   void onNotificationClick;
   const pathname = usePathname();
   const { profile, user, signOut } = useAuth();
+  const { avatarUrl } = useSettings();
   const [loggingOut, setLoggingOut] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
 
@@ -172,8 +175,13 @@ export function DashboardShell({
               aria-label="Open user menu"
               className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full bg-[var(--tt-surface)] border border-[var(--tt-border)] hover:border-[var(--tt-border-hover)] transition-all cursor-pointer"
             >
-              <div className="w-6 h-6 rounded-full bg-[var(--tt-card)] border border-[var(--tt-border)] flex items-center justify-center text-[10px] font-bold text-[var(--tt-text)]">
-                {initial}
+              <div className="w-6 h-6 rounded-full bg-[var(--tt-card)] border border-[var(--tt-border)] flex items-center justify-center text-[10px] font-bold text-[var(--tt-text)] overflow-hidden">
+                {avatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={avatarUrl} alt={displayName} className="w-full h-full object-cover" />
+                ) : (
+                  initial
+                )}
               </div>
               <span className="text-xs font-medium text-[var(--tt-text)] max-w-[100px] truncate">
                 {displayName}
@@ -189,7 +197,18 @@ export function DashboardShell({
                 </div>
                 <ThemeSelector />
                 <DesktopSettingsSection />
-                <div className="px-1 py-1 border-b border-[var(--tt-border-subtle)] mb-1">
+                <div className="px-1 py-1 border-b border-[var(--tt-border-subtle)] mb-1 space-y-0.5">
+                  <Link
+                    href="/settings"
+                    onClick={() => setShowUserMenu(false)}
+                    className="w-full text-left px-3 py-1.5 text-xs text-[var(--tt-text)] hover:bg-[var(--tt-surface)] rounded-lg flex items-center justify-between transition-colors"
+                  >
+                    <span>Profile &amp; Settings</span>
+                    <svg className="w-3.5 h-3.5 text-[var(--tt-text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                    </svg>
+                  </Link>
                   <SecurityMenuButton />
                 </div>
                 <button
@@ -214,6 +233,7 @@ export function DashboardShell({
 
       {/* 12-Column Content Layout (stacks to 1 column on mobile) */}
       <div className={`w-full max-w-7xl mx-auto flex-1 mt-6 ${!isAdmin ? 'pb-20 sm:pb-0' : ''}`}>
+        {pathname !== '/settings' && <ProfileOnboardingCard />}
         {children}
       </div>
 

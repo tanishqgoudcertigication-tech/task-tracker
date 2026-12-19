@@ -26,6 +26,8 @@ const ALLOWED_ATTACHMENT_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", 
 
 struct DesktopState {
     is_quitting: AtomicBool,
+    close_to_tray: AtomicBool,
+    active_shortcut: Mutex<Option<String>>,
     autostart_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
 
@@ -216,6 +218,64 @@ fn set_tray_badge(
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+fn set_close_behavior(
+    app: AppHandle,
+    window: WebviewWindow,
+    minimize_to_tray: bool,
+) -> Result<bool, String> {
+    ensure_trusted_caller(&window)?;
+    if let Some(state) = app.try_state::<DesktopState>() {
+        state.close_to_tray.store(minimize_to_tray, Ordering::SeqCst);
+    }
+    Ok(minimize_to_tray)
+}
+
+fn parse_allowed_shortcut(spec: &str) -> Result<Shortcut, String> {
+    match spec {
+        "CommandOrControl+Shift+T" => Ok(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyT)),
+        "CommandOrControl+Shift+K" => Ok(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyK)),
+        "CommandOrControl+Alt+T" => Ok(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyT)),
+        _ => Err("Unsupported global hotkey preset.".to_string()),
+    }
+}
+
+#[tauri::command]
+fn set_global_shortcut(
+    app: AppHandle,
+    window: WebviewWindow,
+    shortcut: String,
+) -> Result<String, String> {
+    ensure_trusted_caller(&window)?;
+    let next = parse_allowed_shortcut(&shortcut)?;
+    let previous = app
+        .try_state::<DesktopState>()
+        .and_then(|s| s.active_shortcut.lock().ok().and_then(|g| g.clone()));
+
+    if let Some(prev_spec) = &previous {
+        if let Ok(prev_sc) = parse_allowed_shortcut(prev_spec) {
+            let _ = app.global_shortcut().unregister(prev_sc);
+        }
+    }
+
+    if let Err(err) = app.global_shortcut().register(next) {
+        // Restore previous shortcut if the newly chosen one conflicts
+        if let Some(prev_spec) = &previous {
+            if let Ok(prev_sc) = parse_allowed_shortcut(prev_spec) {
+                let _ = app.global_shortcut().register(prev_sc);
+            }
+        }
+        return Err(format!("Could not register shortcut (may be in use): {err}"));
+    }
+
+    if let Some(state) = app.try_state::<DesktopState>() {
+        if let Ok(mut guard) = state.active_shortcut.lock() {
+            *guard = Some(shortcut.clone());
+        }
+    }
+    Ok(shortcut)
 }
 
 #[tauri::command]
@@ -524,7 +584,11 @@ fn configure_navigation_guard(app: &AppHandle) {
                     .try_state::<DesktopState>()
                     .map(|s| s.is_quitting.load(Ordering::SeqCst))
                     .unwrap_or(false);
-                if !is_quitting {
+                let should_hide = app_handle
+                    .try_state::<DesktopState>()
+                    .map(|s| s.close_to_tray.load(Ordering::SeqCst))
+                    .unwrap_or(true);
+                if !is_quitting && should_hide {
                     // Minimize to system tray to keep Supabase Realtime active
                     api.prevent_close();
                     if let Some(win) = app_handle.get_webview_window("main") {
@@ -541,6 +605,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(DesktopState {
             is_quitting: AtomicBool::new(false),
+            close_to_tray: AtomicBool::new(true),
+            active_shortcut: Mutex::new(Some("CommandOrControl+Shift+T".to_string())),
             autostart_item: Mutex::new(None),
         })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -558,10 +624,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, shortcut, event| {
-                    if event.state() == ShortcutState::Pressed
-                        && shortcut.matches(Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyT)
-                    {
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
                         navigate_main_window(app, "/today");
                     }
                 })
@@ -612,6 +676,8 @@ pub fn run() {
             get_desktop_info,
             show_main_window,
             set_tray_badge,
+            set_close_behavior,
+            set_global_shortcut,
             navigate_app,
             open_external_url,
             set_autostart_enabled,

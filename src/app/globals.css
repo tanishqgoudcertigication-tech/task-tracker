@@ -780,3 +780,36 @@ dialog::backdrop {
 .tt-chat-latest-msg {
   scroll-initial-target: nearest;
 }
+
+/* Optional user-selectable accent color presets (Signal Red remains default) */
+:root[data-accent="indigo"] {
+  --tt-accent-light: #4F46E5;
+  --tt-accent-dark: #6366F1;
+  --tt-accent-hover-light: #4338CA;
+  --tt-accent-hover-dark: #4F46E5;
+  --tt-accent-text-light: #4338CA;
+  --tt-accent-text-dark: #818CF8;
+}
+
+:root[data-accent="emerald"] {
+  --tt-accent-light: #059669;
+  --tt-accent-dark: #10B981;
+  --tt-accent-hover-light: #047857;
+  --tt-accent-hover-dark: #059669;
+  --tt-accent-text-light: #047857;
+  --tt-accent-text-dark: #34D399;
+}
+
+:root[data-accent="amber"] {
+  --tt-accent-light: #B45309;
+  --tt-accent-dark: #F59E0B;
+  --tt-accent-hover-light: #92400E;
+  --tt-accent-hover-dark: #D97706;
+  --tt-accent-text-light: #92400E;
+  --tt-accent-text-dark: #FBBF24;
+}
+
+/* Compact workspace density preference */
+:root[data-density="compact"] main {
+  row-gap: 1rem;
+}

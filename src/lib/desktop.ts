@@ -118,6 +118,34 @@ export async function setDesktopAutostart(enabled: boolean): Promise<boolean | n
   }
 }
 
+export async function setDesktopCloseBehavior(
+  minimizeToTray: boolean
+): Promise<boolean | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<boolean>('set_close_behavior', { minimizeToTray });
+  } catch {
+    return null;
+  }
+}
+
+export async function setDesktopGlobalShortcut(
+  shortcut: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isTauriDesktop()) return { ok: false, error: 'Desktop app only.' };
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke<string>('set_global_shortcut', { shortcut });
+    return { ok: true };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to update shortcut.',
+    };
+  }
+}
+
 export async function setDesktopTrayBadge(
   count: number,
   summary?: string
