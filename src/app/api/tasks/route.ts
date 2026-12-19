@@ -535,6 +535,21 @@ export async function DELETE(request: Request) {
       );
     }
 
+    // Best-effort lookup of task date so orphaned submissions can be cleaned up after deletion
+    let deletedDate: string | undefined;
+    try {
+      const { data: taskRow } = await supabaseAdmin
+        .from('tasks')
+        .select('id, date')
+        .eq('id', taskId)
+        .single();
+      if (taskRow && typeof taskRow.date === 'string') {
+        deletedDate = taskRow.date;
+      }
+    } catch {
+      // Ignore if lookup is unavailable in minimal environments
+    }
+
     const { error: deleteError } = await supabaseAdmin
       .from('tasks')
       .delete()
@@ -545,6 +560,35 @@ export async function DELETE(request: Request) {
     }
 
     await deleteTaskMetadata(supabaseAdmin, taskId);
+
+    // Clean up orphaned task_status entries and empty non-approved submissions for this date
+    if (deletedDate) {
+      try {
+        const { data: dateSubs } = await supabaseAdmin
+          .from('submissions')
+          .select('id, status, task_status')
+          .eq('date', deletedDate);
+
+        for (const sub of dateSubs || []) {
+          if (sub.status === 'approved' || !Array.isArray(sub.task_status)) continue;
+          const remaining = sub.task_status.filter(
+            (item: { task_id?: string | number }) => String(item?.task_id) !== String(taskId)
+          );
+          if (remaining.length === sub.task_status.length) continue;
+
+          if (remaining.length === 0) {
+            await supabaseAdmin.from('submissions').delete().eq('id', sub.id);
+          } else {
+            await supabaseAdmin
+              .from('submissions')
+              .update({ task_status: remaining })
+              .eq('id', sub.id);
+          }
+        }
+      } catch (cleanupErr) {
+        console.error('Non-fatal error cleaning up orphaned submissions:', cleanupErr);
+      }
+    }
 
     return NextResponse.json({ success: true });
   } catch (err: unknown) {

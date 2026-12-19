@@ -574,8 +574,8 @@ function TodayContent() {
               </Link>
             </div>
 
-            {/* Status Banner when submitted */}
-            {submission && (
+            {/* Status Banner when submitted (hide orphaned non-approved submissions when no tasks exist) */}
+            {submission && (tasks.length > 0 || submission.status === 'approved') && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between pb-2 border-b border-[var(--tt-border-subtle)]">
                   <span className="text-xs font-medium text-[var(--tt-text-muted)]">Today&apos;s Submission</span>
