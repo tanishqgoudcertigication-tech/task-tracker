@@ -1,0 +1,15 @@
+{
+  "version": "0.1.0",
+  "notes": "Initial Windows desktop release of Task Tracker.",
+  "pub_date": "2026-12-19T17:15:22Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNHhkSklrK0ZlaERqV241LzNQS1VZaG54SUNhMHVVekFwZERyODFnTi9Va1padmtkZ0lCSlZ5bFNORlVKcTVFbmE4dTBUZ1hjOFB0Ym9kUWJ5MUJ3VkxwekIwSjZyTEFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzAwNDk5CWZpbGU6VGFzayBUcmFja2VyXzAuMS4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMAo4aEJxS21uWEZrcmpTaktZbXRDOHNMRmNuYngzNGx5ZW8xSUZ0QndQZWh4c01YVFhWMHNyMUsrckNPb3p2UWJLcHNFMm1NY3U4OVZpbUFxZ3FmYVNDQT09Cg==",
+      "url": "https://github.com/tanishqgoudcertigication-tech/task-tracker/releases/download/v0.1.0/Task.Tracker_0.1.0_x64-setup.exe"
+    },
+    "windows-x86_64-msi": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNHhkSklrK0ZlaExZU05TOHRQQlQ0eFB1b3I0WHFhYWVLcEd5WU9YVFZjcUxXenJiTXQyMU5vUDhYNUpvRHorYkp3NER6WHFyUGJ2azJYZVhkUnpTeUhHR1pBdE9HZVFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzAwNDk5CWZpbGU6VGFzayBUcmFja2VyXzAuMS4wX3g2NF9lbi1VUy5tc2kJdmVyc2lvbjowLjEuMApUNFErbHlQY0JuVnIwRFZocEx0RXJHOVZMa1p1ckdKdUhSTmppNWQ3ZzZvMHowRXdvaVdTcU9oNmQ3dGNKeDZBbUJrd3AveHl5OUJQRkxhQmNMYktBUT09Cg==",
+      "url": "https://github.com/tanishqgoudcertigication-tech/task-tracker/releases/download/v0.1.0/Task.Tracker_0.1.0_x64_en-US.msi"
+    }
+  }
+}
