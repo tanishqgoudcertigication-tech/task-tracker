@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src https://fonts.gstatic.com; script-src 'self'; connect-src https://api.github.com; img-src 'self' data:"
+    />
+    <meta
+      name="description"
+      content="Download Task Tracker Desktop for Windows 10 and 11 (x64). Native notifications, system tray access, global quick-open shortcut, and signed automatic updates."
+    />
+    <title>Task Tracker Desktop — Windows Download</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500&family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a href="#top" class="brand" aria-label="Task Tracker Desktop">
+          <span class="brand-mark" aria-hidden="true"><span>T</span><span>T</span></span>
+          <span class="brand-name">Task Tracker</span>
+        </a>
+
+        <nav class="nav" aria-label="Primary">
+          <a href="#features">Features</a>
+          <a href="#install">Install</a>
+          <a href="#verify">Verify</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+
+        <div class="header-actions">
+          <button
+            id="themeToggle"
+            class="icon-btn"
+            type="button"
+            aria-label="Toggle color theme"
+            title="Toggle theme"
+          >
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41" />
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+          </button>
+          <a
+            href="https://task-tracker-phi-self.vercel.app"
+            class="btn btn-ghost btn-sm"
+            rel="noopener noreferrer"
+          >
+            Open web app
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- Hero -->
+      <section class="hero container">
+        <div class="hero-copy">
+          <p class="eyebrow anim-in" style="--delay: 0ms">
+            Windows 10 / 11 (x64) · <span id="releaseVersionBadge">v0.1.1</span>
+          </p>
+          <h1 class="hero-title anim-in" style="--delay: 70ms">
+            Daily tasks, anchored on your desktop.
+          </h1>
+          <p class="hero-lead anim-in" style="--delay: 140ms">
+            Install Task Tracker as a lightweight native Windows app powered by Tauri 2. Keep real-time notifications, team chat, and today’s checklist one shortcut away.
+          </p>
+
+          <div class="download-card anim-in" style="--delay: 210ms">
+            <div class="installer-tabs" role="tablist" aria-label="Choose installer format">
+              <button
+                type="button"
+                role="tab"
+                id="tabExe"
+                class="tab-btn active"
+                aria-selected="true"
+                aria-controls="panelInstaller"
+                data-format="exe"
+              >
+                Setup (.exe)
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tabMsi"
+                class="tab-btn"
+                aria-selected="false"
+                aria-controls="panelInstaller"
+                data-format="msi"
+              >
+                Windows Installer (.msi)
+              </button>
+              <span class="tab-indicator" aria-hidden="true"></span>
+            </div>
+
+            <div id="panelInstaller" class="installer-panel" role="tabpanel">
+              <div class="installer-row">
+                <a
+                  id="primaryDownloadBtn"
+                  class="btn btn-primary"
+                  href="https://github.com/tanishqgoudcertigication-tech/task-tracker/releases/download/v0.1.1/Task.Tracker_0.1.1_x64-setup.exe"
+                  rel="noopener noreferrer"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                  </svg>
+                  <span id="downloadBtnLabel">Download for Windows (.exe)</span>
+                </a>
+                <div class="installer-meta">
+                  <span id="installerSize">5.73 MiB</span>
+                  <span class="meta-dot" aria-hidden="true">·</span>
+                  <span id="installerNote">Recommended for most users</span>
+                </div>
+              </div>
+              <p class="release-sub">
+                <span id="releaseDateText">Latest signed release</span>
+                <span class="meta-dot" aria-hidden="true">·</span>
+                <a
+                  id="releasePageLink"
+                  href="https://github.com/tanishqgoudcertigication-tech/task-tracker/releases/tag/v0.1.1"
+                  rel="noopener noreferrer"
+                >
+                  Release notes
+                </a>
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Desktop Window Preview -->
+        <div class="hero-preview anim-in" style="--delay: 260ms" aria-label="Task Tracker Desktop preview">
+          <div class="window-frame">
+            <div class="window-titlebar">
+              <div class="window-brand">
+                <span class="mini-mark" aria-hidden="true"><span>T</span><span>T</span></span>
+                <span>Task Tracker</span>
+              </div>
+              <div class="preview-switcher" role="tablist" aria-label="Preview view">
+                <button type="button" role="tab" class="preview-tab active" aria-selected="true" data-view="today">Today</button>
+                <button type="button" role="tab" class="preview-tab" aria-selected="false" data-view="chat">Chat</button>
+                <button type="button" role="tab" class="preview-tab" aria-selected="false" data-view="tray">Tray</button>
+              </div>
+            </div>
+
+            <div class="window-body">
+              <div class="preview-pane active" data-pane="today">
+                <div class="pane-head">
+                  <div>
+                    <p class="pane-kicker">SHIFT CHECKLIST</p>
+                    <p class="pane-title">Today’s Tasks</p>
+                  </div>
+                  <span class="status-pill">2 / 3 done</span>
+                </div>
+                <ul class="task-list">
+                  <li class="task-item done">
+                    <span class="check" aria-hidden="true"></span>
+                    <span>Review morning deployment checklist</span>
+                    <span class="task-time">09:15</span>
+                  </li>
+                  <li class="task-item done">
+                    <span class="check" aria-hidden="true"></span>
+                    <span>Upload completion proof photos</span>
+                    <span class="task-time">11:30</span>
+                  </li>
+                  <li class="task-item">
+                    <span class="check" aria-hidden="true"></span>
+                    <span>Confirm client follow-up notes</span>
+                    <span class="task-time">16:00</span>
+                  </li>
+                </ul>
+                <div class="streak-strip" aria-hidden="true">
+                  <span class="streak-label">14-day streak</span>
+                  <div class="streak-dots">
+                    <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+                    <i></i><i></i><i></i><i></i><i></i><i></i><i class="today"></i>
+                  </div>
+                </div>
+              </div>
+
+              <div class="preview-pane" data-pane="chat">
+                <div class="pane-head">
+                  <div>
+                    <p class="pane-kicker">REAL-TIME CHANNEL</p>
+                    <p class="pane-title">Team Chat</p>
+                  </div>
+                  <span class="status-pill neutral">Online</span>
+                </div>
+                <div class="chat-feed">
+                  <div class="chat-msg">
+                    <span class="chat-author">Lead Admin</span>
+                    <p>Updated tasks for tomorrow’s shift are live.</p>
+                  </div>
+                  <div class="chat-msg mine">
+                    <span class="chat-author">You</span>
+                    <p>Got it — attaching the summary PDF now.</p>
+                  </div>
+                  <div class="chat-msg">
+                    <span class="chat-author">Teammate</span>
+                    <p>@you checklist verified on desktop.</p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="preview-pane" data-pane="tray">
+                <div class="pane-head">
+                  <div>
+                    <p class="pane-kicker">BACKGROUND ACCESS</p>
+                    <p class="pane-title">System Tray Menu</p>
+                  </div>
+                  <span class="shortcut-cap">Ctrl + Shift + T</span>
+                </div>
+                <div class="tray-menu-mock">
+                  <div class="tray-item">Open Task Tracker</div>
+                  <div class="tray-item">My Tasks</div>
+                  <div class="tray-item">Team Chat</div>
+                  <div class="tray-item">Calendar</div>
+                  <div class="tray-sep"></div>
+                  <div class="tray-item">Check for Updates</div>
+                  <div class="tray-item checked">Launch at Startup</div>
+                  <div class="tray-sep"></div>
+                  <div class="tray-item muted">Quit</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Features -->
+      <section id="features" class="section container">
+        <div class="section-head reveal">
+          <p class="eyebrow">Desktop capabilities</p>
+          <h2>Built for daily focus, not browser tab clutter.</h2>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card reveal" style="--delay: 0ms">
+            <h3>System tray &amp; live sync</h3>
+            <p>Closing the window keeps Task Tracker tucked in the Windows tray so real-time assignments and chat alerts keep arriving.</p>
+          </article>
+          <article class="feature-card reveal" style="--delay: 60ms">
+            <h3>Native notifications</h3>
+            <p>Receive Windows toast popups for new assignments, reviews, direct messages, and @mentions with quiet-hours control.</p>
+          </article>
+          <article class="feature-card reveal" style="--delay: 120ms">
+            <h3>Global quick-open</h3>
+            <p>Jump straight to today’s checklist from anywhere on Windows using <code>Ctrl+Shift+T</code>, or pick your own preset in Settings.</p>
+          </article>
+          <article class="feature-card reveal" style="--delay: 180ms">
+            <h3>Native file &amp; CSV dialogs</h3>
+            <p>Attach proof images and PDFs or export monthly reports through standard Windows dialogs with existing server validation intact.</p>
+          </article>
+          <article class="feature-card reveal" style="--delay: 240ms">
+            <h3>Offline task snapshot</h3>
+            <p>View today’s cached checklist read-only when disconnected, while sensitive session and credential rules remain unchanged.</p>
+          </article>
+          <article class="feature-card reveal" style="--delay: 300ms">
+            <h3>Signed automatic updates</h3>
+            <p>Check for new releases from the tray menu or Settings. Every update is verified against the bundled public signing key.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Install steps -->
+      <section id="install" class="section container">
+        <div class="section-head reveal">
+          <p class="eyebrow">Three steps</p>
+          <h2>Ready in under a minute.</h2>
+        </div>
+
+        <ol class="steps-grid">
+          <li class="step-card reveal" style="--delay: 0ms">
+            <span class="step-num">01</span>
+            <h3>Download the installer</h3>
+            <p>Choose <strong>.exe</strong> for standard setup or <strong>.msi</strong> for managed IT deployment on Windows 10/11 (64-bit).</p>
+          </li>
+          <li class="step-card reveal" style="--delay: 80ms">
+            <span class="step-num">02</span>
+            <h3>Run the wizard</h3>
+            <p>If Windows SmartScreen shows an unknown-publisher notice, click <strong>More info</strong> then <strong>Run anyway</strong> until Authenticode signing is added.</p>
+          </li>
+          <li class="step-card reveal" style="--delay: 160ms">
+            <span class="step-num">03</span>
+            <h3>Sign in and customize</h3>
+            <p>Log in with your existing Task Tracker account, set your profile, and opt into <strong>Launch at startup</strong> from Settings if you want it ready every morning.</p>
+          </li>
+        </ol>
+      </section>
+
+      <!-- Verification -->
+      <section id="verify" class="section container">
+        <div class="verify-card reveal">
+          <div class="section-head compact">
+            <p class="eyebrow">Integrity</p>
+            <h2>Verify your download (SHA-256)</h2>
+            <p class="muted">Compare the downloaded file hash with the published release checksum.</p>
+          </div>
+
+          <div class="checksum-list">
+            <div class="checksum-row">
+              <div class="checksum-info">
+                <span class="checksum-label">NSIS Setup (.exe)</span>
+                <code id="shaExe" class="checksum-hash">dac027f44a28d18d23a34d821692242973a11f7314d4019a6002f829944d644a</code>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm copy-btn" data-copy-target="shaExe">Copy</button>
+            </div>
+            <div class="checksum-row">
+              <div class="checksum-info">
+                <span class="checksum-label">WiX Installer (.msi)</span>
+                <code id="shaMsi" class="checksum-hash">f8eadb4cff489277e516c228482588aa7a83085fdbc421b4700ede0699e73365</code>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm copy-btn" data-copy-target="shaMsi">Copy</button>
+            </div>
+          </div>
+
+          <div class="cli-box">
+            <code id="psVerifyCmd">Get-FileHash "Task.Tracker_0.1.1_x64-setup.exe" -Algorithm SHA256</code>
+            <button type="button" class="btn btn-ghost btn-sm copy-btn" data-copy-target="psVerifyCmd">Copy command</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- FAQ -->
+      <section id="faq" class="section container">
+        <div class="section-head reveal">
+          <p class="eyebrow">Questions</p>
+          <h2>Common installation questions</h2>
+        </div>
+
+        <div class="faq-list reveal">
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>Which installer should I choose: .exe or .msi?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </button>
+            <div class="faq-panel">
+              <p>Most users should pick <strong>Setup (.exe)</strong> for the quickest guided install. Use <strong>Windows Installer (.msi)</strong> if you deploy software across multiple machines via Group Policy or Intune.</p>
+            </div>
+          </div>
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>Why does Windows SmartScreen show a warning?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </button>
+            <div class="faq-panel">
+              <p>The current release is signed with a Tauri updater key for safe in-app updates, but does not yet include a commercial Windows Authenticode certificate. Always verify the SHA-256 checksum above before running.</p>
+            </div>
+          </div>
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>How do I update to a newer version later?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </button>
+            <div class="faq-panel">
+              <p>Right-click the Task Tracker tray icon and select <strong>Check for Updates</strong> (or open <strong>Profile &amp; Settings → Desktop</strong>). Signed updates download and install directly inside the app.</p>
+            </div>
+          </div>
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>Does my web account and data work the same?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </button>
+            <div class="faq-panel">
+              <p>Yes. The desktop app connects directly to the same HTTPS Task Tracker workspace, Supabase authentication, roles, and real-time channels. Nothing is duplicated or stored outside your existing account.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <p>Task Tracker Desktop · Windows 10/11 x64</p>
+        <div class="footer-links">
+          <a href="https://github.com/tanishqgoudcertigication-tech/task-tracker/releases" rel="noopener noreferrer">All releases</a>
+          <a href="https://github.com/tanishqgoudcertigication-tech/task-tracker" rel="noopener noreferrer">Source on GitHub</a>
+          <a href="https://task-tracker-phi-self.vercel.app" rel="noopener noreferrer">Web app</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
