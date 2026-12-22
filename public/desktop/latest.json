@@ -1,15 +1,15 @@
 {
-  "version": "0.1.1",
-  "notes": "Fixes creator task deletion 403 for batch-created tasks, off-by-one month headers, and orphaned submission cleanup.",
-  "pub_date": "2026-12-19T17:59:04Z",
+  "version": "0.1.2",
+  "notes": "Fixes chat, photo, and avatar file picker in the Windows desktop app by adding the Tauri dialog:default capability and falling back to WebView2's native file dialog.",
+  "pub_date": "2026-12-22T15:52:46Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNHhkSklrK0ZlaEhCMUtwOXlhblNYb0plYmxrYWg5ZDFGdERJRWh1SlMxTktiMFQxblZVNENQNnUwRTZZM25YWEozQUtHUC9WRUtBelplV3BtMm56bVdrNlY0WlNCa3dNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzAzMTI2CWZpbGU6VGFzayBUcmFja2VyXzAuMS4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMQpaWGlTN2o3R1ZuSEFEcG1kUFRoWkM2NWQ5czArcTZER20wb2llbWtoWGVsQUlmek9OSjNVTVlaMitNYjhjY2JRY1NRaDN1dXVUcTVicThrTTZzM3ZDUT09Cg==",
-      "url": "https://github.com/tanishqgoudcertigication-tech/task-tracker/releases/download/v0.1.1/Task.Tracker_0.1.1_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNHhkSklrK0ZlaE0wd0pMc0JvKzJRRkQ3eitXaU1sT24yUWpILzg2KzdQQ2F2eDlLMmRKY0lmTXJYcVd5YW54VDRodUk3SDkxN1JpRTZpczhELy9hcXJwMzh6WWFaVndJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTU0NzU3CWZpbGU6VGFzayBUcmFja2VyXzAuMS4yX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMgpYV0dzdDlsalNVZFQ2QWcrU0s3TkdlYzNYSFZiam4wM1ovOWhzVUZHcElEZm54TEJIa3c5blFiMS9Ka1dHam9PbG5IaXhCVWxQeWhNbjVMbjQ1dmZEdz09Cg==",
+      "url": "https://github.com/tanishqgoudcertigication-tech/task-tracker/releases/download/v0.1.2/Task.Tracker_0.1.2_x64-setup.exe"
     },
     "windows-x86_64-msi": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNHhkSklrK0ZlaEYxZ2JSM0crWXVVSUJUcUwvU3JyTUN5WDcvUVBVcndjRnJJZlVRZy9yMS9XRC83K3JLV1FMUTZyREU5QXgyVi9zTXFlUk5ITXA5MGlINndaZ2JpUUFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzAzMTI2CWZpbGU6VGFzayBUcmFja2VyXzAuMS4xX3g2NF9lbi1VUy5tc2kJdmVyc2lvbjowLjEuMQo5Mk0yUEVOWXc4MStUb2JDQnBaM2x3bVg0YW1jY3NQK3BLdkxPM1BqaXduOTVuTm9uR3NWaUtuckZQSmRHK29xOGNtOHlRbEx0Y0FZeWorVmVMNVhCUT09Cg==",
-      "url": "https://github.com/tanishqgoudcertigication-tech/task-tracker/releases/download/v0.1.1/Task.Tracker_0.1.1_x64_en-US.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNHhkSklrK0ZlaEswbmpMb0dtL0xaTWpRRTBENnNvUGdlcU1Vc2p1NUFMK3FENDFxVjg1aFc5c2ltOFFuS21PSUQybkExSDZGaUI5NW1pMzFYZytEemFtSjZQYnh3SlF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTU0NzU3CWZpbGU6VGFzayBUcmFja2VyXzAuMS4yX3g2NF9lbi1VUy5tc2kJdmVyc2lvbjowLjEuMgpWMHJ3OEhjRTZLVUh4bk9HOWhLSHJ4MFcvMDBGNk0rdE1XNFBlL2Y2cmdQNm9YemE4aVFVWHN0N1U5d2dJUU90MGVZZkZvdEdXNjVpMGFwUTRtUFFDQT09Cg==",
+      "url": "https://github.com/tanishqgoudcertigication-tech/task-tracker/releases/download/v0.1.2/Task.Tracker_0.1.2_x64_en-US.msi"
     }
   }
 }

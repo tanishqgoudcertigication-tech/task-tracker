@@ -1,6 +1,6 @@
 [package]
 name = "task-tracker-desktop"
-version = "0.1.1"
+version = "0.1.2"
 description = "Task Tracker native Windows desktop application"
 authors = ["Task Tracker"]
 edition = "2021"

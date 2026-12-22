@@ -185,12 +185,9 @@ export function PhotoPicker({
       if (files && files.length > 0) {
         processExtractedFiles(extractFilesFromFileList(files));
       }
-    } catch (err: unknown) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not open native file dialog.'
-      );
+    } catch {
+      // Fall back to WebView2's native <input type="file"> dialog if Tauri command is unavailable
+      fileInputRef.current?.click();
     }
   };
 

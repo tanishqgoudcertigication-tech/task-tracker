@@ -172,12 +172,10 @@ export function ChatThreadPanel({
         if (files && files.length > 0) {
           await uploadSelectedFiles(files);
         }
-      } catch (err: unknown) {
-        setSendError(
-          err instanceof Error ? err.message : 'Could not open file picker.'
-        );
+        return;
+      } catch {
+        // Fall back to WebView2's native <input type="file"> dialog if Tauri command is unavailable
       }
-      return;
     }
     fileInputRef.current?.click();
   };

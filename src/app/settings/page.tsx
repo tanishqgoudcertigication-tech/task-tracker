@@ -201,10 +201,10 @@ function SettingsContent() {
       try {
         const files = await pickNativeAttachmentFiles(false);
         if (files?.[0]) await uploadAvatarFile(files[0]);
-      } catch (err: unknown) {
-        showError(err instanceof Error ? err.message : 'Could not open file dialog.');
+        return;
+      } catch {
+        // Fall back to WebView2's native <input type="file"> dialog if Tauri command is unavailable
       }
-      return;
     }
     avatarInputRef.current?.click();
   };

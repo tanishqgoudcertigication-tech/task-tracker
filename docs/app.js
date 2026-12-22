@@ -4,20 +4,20 @@
 
   const state = {
     format: 'exe',
-    version: 'v0.1.1',
+    version: 'v0.1.2',
     exe: {
-      url: `${ALLOWED_PREFIX}download/v0.1.1/Task.Tracker_0.1.1_x64-setup.exe`,
-      name: 'Task.Tracker_0.1.1_x64-setup.exe',
+      url: `${ALLOWED_PREFIX}download/v0.1.2/Task.Tracker_0.1.2_x64-setup.exe`,
+      name: 'Task.Tracker_0.1.2_x64-setup.exe',
       size: '5.73 MiB',
       note: 'Recommended for most users',
-      sha: 'dac027f44a28d18d23a34d821692242973a11f7314d4019a6002f829944d644a',
+      sha: '4bb0ec305c3374ea344f89617ab748bcd8bb5d73a0e8ff97944a160721131336',
     },
     msi: {
-      url: `${ALLOWED_PREFIX}download/v0.1.1/Task.Tracker_0.1.1_x64_en-US.msi`,
-      name: 'Task.Tracker_0.1.1_x64_en-US.msi',
-      size: '7.63 MiB',
+      url: `${ALLOWED_PREFIX}download/v0.1.2/Task.Tracker_0.1.2_x64_en-US.msi`,
+      name: 'Task.Tracker_0.1.2_x64_en-US.msi',
+      size: '7.64 MiB',
       note: 'Managed IT / Group Policy',
-      sha: 'f8eadb4cff489277e516c228482588aa7a83085fdbc421b4700ede0699e73365',
+      sha: 'a6c8623d5cc9423525c8805a3974470e5be8379d622d98bd271109e55fdd5367',
     },
   };
 
@@ -211,7 +211,7 @@
 
       renderInstaller();
     } catch {
-      // Keep verified v0.1.1 fallback links
+      // Keep verified v0.1.2 fallback links
     }
   }
 
